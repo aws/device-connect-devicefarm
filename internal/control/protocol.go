@@ -8,9 +8,9 @@
 //
 // One connection carries exactly one request and one response, both single JSON
 // objects; the CLI opens a fresh connection per command. The request carries only
-// the session ARN: the daemon resolves it to a websocket endpoint itself (and
-// refreshes it periodically), so the CLI does no AWS work and the wire protocol
-// stays credential-free.
+// the session ARN and the command's version: the daemon resolves the ARN to a
+// websocket endpoint itself (and refreshes it periodically), so the CLI does no AWS
+// work and the wire protocol stays credential-free.
 package control
 
 import "time"
@@ -39,10 +39,13 @@ const (
 
 // Request is one control command. ARN names the session for OpAdd (the daemon
 // resolves it to a websocket endpoint and device label itself) and, when given,
-// confirms which device to drop for OpRemove.
+// confirms which device to drop for OpRemove. ProgramVersion is the sending command's
+// version of this program, not adb's. The server refuses another major, except for
+// OpStatus and OpShutdown. A command from before the field sends none.
 type Request struct {
-	Op  Op     `json:"op"`
-	ARN string `json:"arn,omitempty"`
+	Op             Op     `json:"op"`
+	ARN            string `json:"arn,omitempty"`
+	ProgramVersion string `json:"programVersion,omitempty"`
 }
 
 // Response is the daemon's reply. OK reports whether the operation succeeded;

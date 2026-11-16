@@ -137,8 +137,8 @@ func TestGivenNonAddressListenAddrWhenValidatedThenRejected(t *testing.T) {
 }
 
 func TestGivenBareListenAddrWhenValidatedThenAccepted(t *testing.T) {
-	// Any bare IP or hostname passes, loopback or not; the README security note
-	// carries the warning, not Validate. IPv6 colons are not host:port syntax.
+	// Any bare IP or hostname passes, loopback or not; the AWS Device Farm Developer
+	// Guide carries the warning, not Validate. IPv6 colons are not host:port syntax.
 	for _, addr := range []string{"0.0.0.0", "::", "example.com", "::1", "::1%lo", "::ffff:127.0.0.1"} {
 		t.Run(addr, func(t *testing.T) {
 			cfg := Default()

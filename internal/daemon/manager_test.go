@@ -956,7 +956,7 @@ func TestGivenServingDaemonWhenSecondBodyRacesForItsPortThenTheFirstStaysReachab
 	err := loser.RunForeground(context.Background())
 
 	require.Error(t, err, "the loser must fail on the occupied port")
-	resp, sendErr := control.NewDaemonClient(winner.paths.ControlSocket).Send(control.Request{Op: control.OpStatus})
+	resp, sendErr := control.NewDaemonClient(winner.paths.ControlSocket, version.String()).Send(control.Request{Op: control.OpStatus})
 	require.NoError(t, sendErr, "the winner's control socket must still answer")
 	assert.True(t, resp.OK)
 	_, running := winner.pidFile.RunningPID()
@@ -981,7 +981,7 @@ func TestGivenServingDaemonWhenAddAndShutdownSentOverControlSocketThenAttachesAn
 	done, cancel := startForeground(t, mgr)
 	defer cancel()
 
-	client := control.NewDaemonClient(mgr.paths.ControlSocket)
+	client := control.NewDaemonClient(mgr.paths.ControlSocket, version.String())
 	addResp, err := client.Send(control.Request{Op: control.OpAdd, ARN: testSessionArnOne})
 	require.NoError(t, err)
 	require.True(t, addResp.OK, "add over the live control socket must succeed: %s", addResp.Error)
@@ -1205,7 +1205,7 @@ func TestGivenARunningDaemonWhenADeviceIsAddedThenANotifierOpensAndFollowsTheAtt
 	mgr := newTestManagerWithClient(t, cfg, newFakeClient(mock.URL, "Pixel 10 (OS 17)"))
 
 	done, cancel := startForeground(t, mgr)
-	client := control.NewDaemonClient(mgr.paths.ControlSocket)
+	client := control.NewDaemonClient(mgr.paths.ControlSocket, version.String())
 	addResp, err := client.Send(control.Request{Op: control.OpAdd, ARN: testSessionArnOne})
 	require.NoError(t, err)
 	require.True(t, addResp.OK, "add over the live control socket must succeed: %s", addResp.Error)
@@ -1240,7 +1240,7 @@ func TestGivenAnAttachedDeviceWhenIdleThenItsOnlySessionsAreTheHostFetchesAndThe
 	mgr := newTestManagerWithClient(t, cfg, newFakeClient(mock.URL, "Pixel 10 (OS 17)"))
 
 	done, cancel := startForeground(t, mgr)
-	client := control.NewDaemonClient(mgr.paths.ControlSocket)
+	client := control.NewDaemonClient(mgr.paths.ControlSocket, version.String())
 	addResp, err := client.Send(control.Request{Op: control.OpAdd, ARN: testSessionArnOne})
 	require.NoError(t, err)
 	require.True(t, addResp.OK, "add over the live control socket must succeed: %s", addResp.Error)
@@ -1273,7 +1273,7 @@ func TestGivenAnAttachedDeviceWhenAnAdbCommandArrivesThenItRidesTheWebsocketPark
 	mgr := newTestManagerWithClient(t, cfg, newFakeClient(mock.URL, "Pixel 10 (OS 17)"))
 
 	done, cancel := startForeground(t, mgr)
-	client := control.NewDaemonClient(mgr.paths.ControlSocket)
+	client := control.NewDaemonClient(mgr.paths.ControlSocket, version.String())
 	addResp, err := client.Send(control.Request{Op: control.OpAdd, ARN: testSessionArnOne})
 	require.NoError(t, err)
 	require.True(t, addResp.OK, "add over the live control socket must succeed: %s", addResp.Error)
@@ -1347,7 +1347,7 @@ func TestGivenReverseOffWhenTheDaemonAttachesThenNoNotifierOpensAndOnlyReverseIs
 	mgr := newTestManagerWithClient(t, cfg, newFakeClient(mock.URL, "Pixel 10 (OS 17)"))
 
 	done, cancel := startForeground(t, mgr)
-	client := control.NewDaemonClient(mgr.paths.ControlSocket)
+	client := control.NewDaemonClient(mgr.paths.ControlSocket, version.String())
 	addResp, err := client.Send(control.Request{Op: control.OpAdd, ARN: testSessionArnOne})
 	require.NoError(t, err)
 	require.True(t, addResp.OK, "add over the live control socket must succeed: %s", addResp.Error)
@@ -1380,7 +1380,7 @@ func TestGivenAPlaintextInteractiveEndpointWhenAddIsSentThenTheAddFailsAndNoDial
 	mgr := newTestManagerWithClient(t, cfg, newFakeClient(fmt.Sprintf("ws://%s", counterAddress), "Pixel 10 (OS 17)"))
 
 	done, cancel := startForeground(t, mgr)
-	client := control.NewDaemonClient(mgr.paths.ControlSocket)
+	client := control.NewDaemonClient(mgr.paths.ControlSocket, version.String())
 	addResp, err := client.Send(control.Request{Op: control.OpAdd, ARN: testSessionArnOne})
 	require.NoError(t, err)
 	require.False(t, addResp.OK, "the serial fetch's refused dial must fail the add")
@@ -1414,7 +1414,7 @@ func TestGivenARunningDaemonWhenItStopsThenTheAttachmentIsCleared(t *testing.T) 
 	mgr.logger = slog.New(slog.NewTextHandler(logs, nil))
 
 	done, cancel := startForeground(t, mgr)
-	client := control.NewDaemonClient(mgr.paths.ControlSocket)
+	client := control.NewDaemonClient(mgr.paths.ControlSocket, version.String())
 	addResp, err := client.Send(control.Request{Op: control.OpAdd, ARN: testSessionArnOne})
 	require.NoError(t, err)
 	require.True(t, addResp.OK, "add over the live control socket must succeed: %s", addResp.Error)

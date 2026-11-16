@@ -13,6 +13,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/aws/device-connect-devicefarm/internal/version"
 	"github.com/aws/device-connect-devicefarm/internal/wording"
 )
 
@@ -34,7 +35,8 @@ var chmod = os.Chmod
 // Handler processes one control request and returns the response to send back.
 // The daemon supplies it; keeping the transport ignorant of operation semantics
 // lets the daemon own the device state and decide which ops stop it. The server
-// knows only that a status reply names the attached session.
+// knows only which ops a command of another major version may run, that an add
+// names its session, and that a status reply names the attached session.
 type Handler func(Request) Response
 
 // LocalSocketServer accepts control connections on a Unix-domain socket and dispatches
@@ -51,9 +53,10 @@ type LocalSocketServer struct {
 
 // NewLocalSocketServer builds a control server bound to socketPath once Listen is
 // called. It stamps programVersion, the daemon's own, on every reply. It refuses a
-// request it cannot decode. The fix quotes restart(sessionARN): the start command
-// with the daemon's flags, then the add of sessionARN when not empty. A nil logger
-// defaults to slog.Default.
+// request it cannot decode, and any op but status and shutdown from another major
+// version. The fix quotes restart(sessionARN): the start command with the daemon's
+// flags, then the add of sessionARN when not empty. A nil logger defaults to
+// slog.Default.
 func NewLocalSocketServer(socketPath, programVersion string, restart func(sessionARN string) string,
 	logger *slog.Logger) *LocalSocketServer {
 	if logger == nil {
@@ -142,22 +145,51 @@ func (s *LocalSocketServer) handleConn(conn net.Conn, handler Handler) {
 			Fixes: []string{fmt.Sprintf(wording.FixRestartThenInstallLatestFormat, s.restart(attachedARN))}})
 		return
 	}
+	if refusal, refused := s.otherMajorRefusal(req); refused {
+		_ = s.writeReply(conn, refusal)
+		return
+	}
 
 	if err := s.writeReply(conn, handler(req)); err != nil {
 		s.logger.Warn("failed to write control response", "error", err)
 	}
 }
 
-// writeReply stamps the program's version on every reply, also the malformed-request one,
-// which no handler builds.
+// otherMajorRefusal refuses a request from another major version of this program before the
+// handler sees it. OpStatus and OpShutdown run for any version, so "bridge status", "bridge
+// stop", "bridge start" and the doctor work on a daemon of any version. No version, or one
+// that does not parse, passes. The fix quotes the restart and, for an add, the add of its
+// session.
+func (server *LocalSocketServer) otherMajorRefusal(req Request) (Response, bool) {
+	if req.Op == OpStatus || req.Op == OpShutdown {
+		return Response{}, false
+	}
+	requestMajor, requestParsed := version.Major(req.ProgramVersion)
+	serverMajor, serverParsed := version.Major(server.programVersion)
+	if !requestParsed || !serverParsed || requestMajor == serverMajor {
+		return Response{}, false
+	}
+	server.logger.Warn("refused a control request from another major version",
+		"op", req.Op, "requestVersion", req.ProgramVersion)
+	sessionARN := ""
+	if req.Op == OpAdd {
+		sessionARN = req.ARN
+	}
+	return Response{OK: false,
+		Error: fmt.Sprintf(wording.RefusalOtherMajorVersionFormat, server.programVersion, req.ProgramVersion),
+		Fixes: []string{fmt.Sprintf(wording.FixRestartThenInstallLatestFormat, server.restart(sessionARN))},
+	}, true
+}
+
+// writeReply stamps the program's version on every reply, also the ones no handler builds.
 func (server *LocalSocketServer) writeReply(conn net.Conn, resp Response) error {
 	resp.ProgramVersion = server.programVersion
 	return json.NewEncoder(conn).Encode(resp)
 }
 
 // removeStaleSocket deletes a leftover socket file so a re-bind does not fail. A
-// missing file is fine; any other type at the path is left alone and surfaces as
-// the bind error.
+// missing file is fine. What one remove cannot take stays, and the remove error
+// returns.
 func removeStaleSocket(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf(wording.ControlSocketRemoveOldFormat, path, err)

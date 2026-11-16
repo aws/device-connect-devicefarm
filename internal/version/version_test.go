@@ -20,3 +20,28 @@ func TestGivenEmbeddedVersionFileWhenReadThenIsATrimmedSemanticVersionWithLeadin
 	require.NoError(t, err)
 	assert.Equal(t, got+"\n", string(onDisk), "VERSION is one line plus LF")
 }
+
+func TestGivenVersionTextsWhenTheMajorIsReadThenOnlyAvXYZShapeParses(t *testing.T) {
+	cases := []struct {
+		text   string
+		major  int
+		parsed bool
+	}{
+		{"v1.0.0", 1, true},
+		{"v12.3.4", 12, true},
+		{"v2.0.0-rc1", 2, true},
+		{"1.0.0", 0, false},
+		{"v1.0", 0, false},
+		{"v1", 0, false},
+		{"version 1.0.41", 0, false},
+		{"", 0, false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.text, func(t *testing.T) {
+			major, parsed := Major(testCase.text)
+
+			assert.Equal(t, testCase.parsed, parsed)
+			assert.Equal(t, testCase.major, major)
+		})
+	}
+}

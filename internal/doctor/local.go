@@ -253,7 +253,7 @@ func checkRunningDaemon(ctx context.Context, inputs Inputs, state *runState) Res
 	if !running {
 		return Result{Status: Pass, Summary: wording.DoctorDetailDaemonNotRunning}
 	}
-	reply, err := control.NewDaemonClient(state.paths.ControlSocket).Send(control.Request{Op: control.OpStatus})
+	reply, err := control.NewDaemonClient(state.paths.ControlSocket, version.String()).Send(control.Request{Op: control.OpStatus})
 	askedARN := strings.TrimSpace(inputs.SessionARN)
 	switch {
 	case errors.Is(err, control.ErrDaemonNotRunning):

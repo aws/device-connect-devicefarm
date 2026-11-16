@@ -220,6 +220,9 @@ const (
 	RefusalLookupTimeoutFormat   = "Device Farm did not answer the session lookup within %s"
 	RefusalNoDevice              = "no device is attached"
 	RefusalDeviceMismatch        = "the attached device does not match the requested session"
+	// Verbs: the bridge's version of this program, then the command's.
+	RefusalOtherMajorVersionFormat = "the bridge runs " + BinaryName + " %s and this command is " + BinaryName +
+		" %s; a bridge accepts commands only from the same major version"
 )
 
 // What failed on the connection to a device: the cause of a refused add. adb prints the close
@@ -300,7 +303,7 @@ const (
 		DetachReattachLead + " %s' again. '%s' tests the connection."
 	// Verb: the restart.
 	FixInstallLatestFormat = "Install the latest " + BinaryName + ", then run %s."
-	// Verb: the restart, then the add of the attached session.
+	// Verb: the restart, then the add of the session to attach again, if any.
 	FixRestartThenInstallLatestFormat = "Restart the bridge: run %s. If the error remains, install the latest " + BinaryName + "."
 	// Also the command's own fix for a refusal with no fix, when the bridge reports another version
 	// of this program or no version. Verb: the restart, then the add of the session to attach again.

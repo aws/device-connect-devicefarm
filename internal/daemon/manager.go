@@ -294,7 +294,7 @@ func (m *DaemonManager) Stop() (StopResult, error) {
 	}
 
 	result := StopResult{PID: pid, WasRunning: true}
-	resp, err := control.NewDaemonClient(m.paths.ControlSocket).Send(control.Request{Op: control.OpShutdown})
+	resp, err := control.NewDaemonClient(m.paths.ControlSocket, version.String()).Send(control.Request{Op: control.OpShutdown})
 	grace := m.config.StopTimeout
 	switch {
 	case errors.Is(err, control.ErrDaemonNotRunning):

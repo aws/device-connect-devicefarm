@@ -169,7 +169,8 @@ func bindPersistentFlags(cmd *cobra.Command, cfg *config.ProxyConfig) {
 func bindListenerFlags(cmd *cobra.Command, cfg *config.ProxyConfig) {
 	flags := cmd.Flags()
 	// WARNING: --listen-addr is not recommended: the listener has no authentication.
-	// Read "Security notes" in the README first. Hidden from help; still parses.
+	// Read "Infrastructure security for Device Connect" in the AWS Device Farm
+	// Developer Guide first. Hidden from help; still parses.
 	flags.StringVar(&cfg.ListenAddr, "listen-addr", cfg.ListenAddr, wording.FlagListenAddrUsage)
 	flags.Lookup("listen-addr").Hidden = true
 	flags.IntVar(&cfg.ListenPort, "port", cfg.ListenPort, wording.FlagPortUsage)
@@ -227,5 +228,5 @@ func (s *rootState) newDaemonManager(ctx context.Context) (*daemon.DaemonManager
 
 // controlClient builds a control-channel client targeting the daemon's socket.
 func (s *rootState) controlClient() *control.DaemonClient {
-	return control.NewDaemonClient(s.paths.ControlSocket)
+	return control.NewDaemonClient(s.paths.ControlSocket, version.String())
 }

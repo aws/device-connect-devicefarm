@@ -140,7 +140,8 @@ func TestGivenTheBridgeRefusesWhenEachCommandExecutesThenItPrintsTheBridgesFixOr
 		{[]string{"device", "list"}, "could not list the devices", yourOptionsRestart},
 		{[]string{"device", "remove"}, "could not detach the device", yourOptionsRestart},
 	}
-	const noVersion, otherVersion = "", "v0.0.1"
+	// Same major: a bridge of another major refuses add, list and remove before its handler.
+	noVersion, otherVersion := "", otherVersionOfThisMajor(t)
 	replies := []struct {
 		name           string
 		programVersion string
@@ -150,9 +151,9 @@ func TestGivenTheBridgeRefusesWhenEachCommandExecutesThenItPrintsTheBridgesFixOr
 	}{
 		{"a fix from a bridge of this version", version.String(), []string{"Run this."}, false},
 		{"a fix from a bridge that reports no version", noVersion, []string{"Run this."}, false},
-		{"a fix from a bridge of another version", otherVersion, []string{"Run this."}, false},
+		{"a fix from a bridge of another version of this major", otherVersion, []string{"Run this."}, false},
 		{"no fix from a bridge that reports no version, as an older bridge", noVersion, nil, true},
-		{"no fix from a bridge of another version", otherVersion, nil, true},
+		{"no fix from a bridge of another version of this major", otherVersion, nil, true},
 		{"no fix from a bridge of this version", version.String(), nil, false},
 	}
 	for _, command := range commands {
@@ -175,6 +176,40 @@ func TestGivenTheBridgeRefusesWhenEachCommandExecutesThenItPrintsTheBridgesFixOr
 				assert.Equal(t, config.BinaryName+": error: "+command.problem+"\n"+"  cause: refused\n"+fixLines, out)
 			})
 		}
+	}
+}
+
+func TestGivenABridgeOfAnotherMajorVersionWhenAddListAndRemoveExecuteThenEachPrintsTheBridgesCauseAndRestartFix(t *testing.T) {
+	const sessionARN = "arn:aws:devicefarm:us-west-2:1:session:a/b/0"
+	bridgeVersion := otherMajorVersion(t)
+	commands := []struct {
+		args    []string
+		problem string
+		// restart is the restart the fix quotes; an add's fix also quotes the add of its session.
+		restart string
+	}{
+		{[]string{"device", "add", "--session-arn", sessionARN}, "could not attach the device",
+			"'devicefarm-connect bridge start --port 5037', then run 'devicefarm-connect device add --session-arn " + sessionARN + "'"},
+		{[]string{"device", "list"}, "could not list the devices", "'devicefarm-connect bridge start --port 5037'"},
+		{[]string{"device", "remove", "--session-arn", sessionARN}, "could not detach the device", "'devicefarm-connect bridge start --port 5037'"},
+	}
+	for _, command := range commands {
+		t.Run(strings.Join(command.args[:2], " "), func(t *testing.T) {
+			serveControlOfProgramVersion(t, fakeRuntimePaths(t), bridgeVersion, func(request control.Request) control.Response {
+				t.Errorf("the bridge must refuse %q before its handler", request.Op)
+				return control.Response{OK: true}
+			})
+
+			code, out := runExecute(t, command.args...)
+
+			assert.Equal(t, 1, code)
+			assert.Equal(t,
+				config.BinaryName+": error: "+command.problem+"\n"+
+					"  cause: the bridge runs devicefarm-connect "+bridgeVersion+" and this command is devicefarm-connect "+
+					version.String()+"; a bridge accepts commands only from the same major version\n"+
+					"  fix:   Restart the bridge: run "+command.restart+". If the error remains, install the latest devicefarm-connect.\n",
+				out)
+		})
 	}
 }
 

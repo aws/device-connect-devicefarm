@@ -86,9 +86,7 @@ func serveControl(t *testing.T, paths daemon.Paths, handler control.Handler) {
 // reply; "" reports none, as a bridge from before the field does.
 func serveControlOfProgramVersion(t *testing.T, paths daemon.Paths, programVersion string, handler control.Handler) {
 	t.Helper()
-	// The commands send no request it cannot decode, so its restart is never worded.
-	server := control.NewLocalSocketServer(paths.ControlSocket, programVersion, func(string) string { return "" },
-		slog.New(slog.DiscardHandler))
+	server := control.NewLocalSocketServer(paths.ControlSocket, programVersion, quotedRestart, slog.New(slog.DiscardHandler))
 	require.NoError(t, server.Listen())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -101,6 +99,31 @@ func serveControlOfProgramVersion(t *testing.T, paths daemon.Paths, programVersi
 		<-done
 		_ = server.Close()
 	})
+}
+
+// quotedRestart words the fake bridge's restart as the daemon does, on the default address and port.
+func quotedRestart(sessionARN string) string {
+	return daemon.RestartRemedy(daemon.StartCommand(config.DefaultListenAddr, config.DefaultListenPort), "", sessionARN)
+}
+
+// thisMajor is the major of this program's version.
+func thisMajor(t *testing.T) int {
+	t.Helper()
+	major, parsed := version.Major(version.String())
+	require.True(t, parsed, version.String())
+	return major
+}
+
+// otherVersionOfThisMajor is another version of this program's major: a bridge of it runs
+// every command.
+func otherVersionOfThisMajor(t *testing.T) string {
+	return fmt.Sprintf("v%d.0.999", thisMajor(t))
+}
+
+// otherMajorVersion is of another major than this program's: a bridge of it refuses add, list
+// and remove.
+func otherMajorVersion(t *testing.T) string {
+	return fmt.Sprintf("v%d.0.0", thisMajor(t)+1)
 }
 
 // fakeDaemon is a daemon that looks running and answers handler on its control socket.

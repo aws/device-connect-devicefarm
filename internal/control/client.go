@@ -29,18 +29,21 @@ const (
 // DaemonClient sends a single control request to the daemon over its Unix-domain
 // socket and returns the daemon's response.
 type DaemonClient struct {
-	socketPath string
+	socketPath     string
+	programVersion string
 }
 
-// NewDaemonClient builds a control client targeting the daemon's socket.
-func NewDaemonClient(socketPath string) *DaemonClient {
-	return &DaemonClient{socketPath: socketPath}
+// NewDaemonClient builds a control client targeting the daemon's socket. Every request
+// it sends carries programVersion, this program's own.
+func NewDaemonClient(socketPath, programVersion string) *DaemonClient {
+	return &DaemonClient{socketPath: socketPath, programVersion: programVersion}
 }
 
-// Send opens a connection, writes req, reads one response, closes. Every dial
-// failure wraps ErrDaemonNotRunning: no daemon listens at this path. The error
-// text keeps the path and the cause.
+// Send opens a connection, writes req with the program version, reads one response,
+// closes. Every dial failure wraps ErrDaemonNotRunning: no daemon listens at this
+// path. The error text keeps the path and the cause.
 func (c *DaemonClient) Send(req Request) (Response, error) {
+	req.ProgramVersion = c.programVersion
 	conn, err := net.DialTimeout("unix", c.socketPath, dialTimeout)
 	if err != nil {
 		return Response{}, fmt.Errorf("%w: %w", ErrDaemonNotRunning, err)
