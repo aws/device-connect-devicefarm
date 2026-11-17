@@ -278,6 +278,33 @@ func TestGivenANonTCPTargetWhenOpenedThenTheDeviceServiceIsTheSpecTheCustomerNam
 	assert.Equal(t, "0024localabstract:chrome_devtools_remote", mock.Frames()[1])
 }
 
+func TestGivenAnOpenWaitingOnTheDeviceServiceReplyWhenTheContextIsCanceledThenItEndsAtOnce(t *testing.T) {
+	// No reply to the device service. A cancel must close the connection, which also ends a hold
+	// the prologue's write may start, not wait out the status-word bound.
+	mock := newPrologueMock(t, "OKAY")
+	device := newTestDevice(t, testDeviceARN, mock.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	opened := make(chan error, 1)
+	go func() {
+		_, _, err := openDeviceStream(ctx, newTestDialer(testWait), device, testDeviceARN, nil,
+			adbwire.AdbSpec{Kind: "tcp", Value: "8080"}, fastPolicy(), testWait, newActivityTracker(nil), noopLogger())
+		opened <- err
+	}()
+	waitFor(t, func() bool { return len(mock.Frames()) >= 2 }, "the device service never arrived")
+	canceled := time.Now()
+
+	cancel()
+
+	select {
+	case err := <-opened:
+		require.Error(t, err)
+	case <-time.After(testTimeout):
+		t.Fatal("the open never returned")
+	}
+	assert.Less(t, time.Since(canceled), testWait/2, "the cancel must end the open, not the status-word bound")
+}
+
 func TestGivenBothOkaysCoalescedWithPayloadWhenOpenedThenLeftoverIsReturnedNotLost(t *testing.T) {
 	// The remote pumps the adb server with partial reads, so one message can carry both
 	// status words and the app's first bytes. The second read must then touch no wire at

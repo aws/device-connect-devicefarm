@@ -39,7 +39,17 @@ func fastPolicy() WSRefreshPolicy {
 		PollInterval:    5 * time.Millisecond,
 		MaxFailures:     3,
 		ReattachTimeout: 2 * time.Second,
+		// A failed resume ends in about a second, with several attempts inside it.
+		ReconnectHold:       time.Second,
+		ReconnectRetryDelay: 20 * time.Millisecond,
 	}
+}
+
+// currentSocket is the websocket conn reads from and writes to in steady state.
+func currentSocket(conn *adbConn) WSConn {
+	conn.seam.RLock()
+	defer conn.seam.RUnlock()
+	return conn.readFrom
 }
 
 // testDeviceARN is the session ARN every test connection binds to.
@@ -742,7 +752,7 @@ func TestGivenClosedConnectionWhenReactiveReconnectIsRefusedThenConnectionIsLeft
 	conn.sockets.mutex.Unlock()
 
 	assertNoDialWhileTornDown(t, conn, mock, func() {
-		assert.False(t, conn.reconnectReactively(io.EOF),
+		assert.False(t, conn.reconnectReactively(currentSocket(conn), io.EOF, inboundSide),
 			"a torn-down connection must not report a successful resume")
 	})
 	assert.NotContains(t, logs.String(), "level=WARN", "a teardown is no failed resume")
@@ -832,7 +842,7 @@ func TestGivenAlreadyResumedConnectionWhenStalePredecessorIsDroppedThenTheCurren
 	conn.seam.RUnlock()
 	// Kill it as a dropped path would, so the reconnect below is legitimate.
 	predecessor.Close()
-	require.True(t, conn.reconnectReactively(io.EOF), "the session must resume for the test to mean anything")
+	require.True(t, conn.reconnectReactively(predecessor, io.EOF, inboundSide), "the session must resume for the test to mean anything")
 
 	conn.seam.RLock()
 	resumed := conn.readFrom
@@ -964,46 +974,6 @@ func TestGivenUnexpectedWebsocketFailureWhenReadingThenSessionResumesReactively(
 	assert.True(t, conn.readSince.Equal(conn.openedAt), "both clocks anchor at that dial")
 }
 
-func TestGivenTransientlyDroppedReconnectWhenResumingThenItRetriesOnceAndSucceeds(t *testing.T) {
-	// Without the retry the reader gives up on the first drop and loses the session.
-	mock := testsupport.NewSessionMockWSS(t, testsupport.SessionMockConfig{DropFirstReattaches: 1})
-	conn := newTestAdbConn(t, mock.URL, fastPolicy())
-	handshake(t, conn)
-	sessionUUID := conn.sessionUUID()
-
-	conn.seam.RLock()
-	current := conn.readFrom
-	conn.seam.RUnlock()
-	current.Close()
-
-	received := make(chan []byte, 8)
-	go func() {
-		for {
-			message, err := conn.Receive()
-			if err != nil {
-				return
-			}
-			received <- message
-		}
-	}()
-
-	request := []byte("000chost:devices")
-	waitFor(t, func() bool { return conn.Send(request) == nil },
-		"the connection never recovered; the dropped reconnect was not retried")
-
-	select {
-	case message := <-received:
-		assert.Equal(t, request, message, "traffic must flow again after the retry")
-	case <-time.After(5 * time.Second):
-		t.Fatal("a transiently dropped reconnect was never retried")
-	}
-
-	assert.Equal(t, sessionUUID, conn.sessionUUID(), "the retry must resume the SAME session")
-	assert.Equal(t, 1, mock.SessionsOpened(), "recovering by retry must not mint a new session")
-	// More than two would mean the retry budget is not respected.
-	assert.Equal(t, 2, mock.Reattaches(), "exactly one retry: the dropped attempt plus one more")
-}
-
 func TestGivenTransientlyDroppedReattachWhenRefreshingProactivelyThenItRetriesOnceAndSwaps(t *testing.T) {
 	// The interval is minutes in production, so deferring to the next cycle leaves the
 	// websocket running well past the age the cadence bounds. Without the retry the
@@ -1027,30 +997,6 @@ func TestGivenTransientlyDroppedReattachWhenRefreshingProactivelyThenItRetriesOn
 	request := []byte("000chost:devices")
 	waitFor(t, func() bool { return conn.Send(request) == nil },
 		"the connection never became usable after the retried refresh")
-}
-
-func TestGivenRefusedReconnectWhenResumingThenItIsNotRetried(t *testing.T) {
-	// The counterpart bound on the retry: a refusal is an explicit answer, so a second
-	// attempt only stalls the adb client and buries the one actionable error.
-	mock := testsupport.NewSessionMockWSS(t, testsupport.SessionMockConfig{RejectReattach: true})
-	conn := newTestAdbConn(t, mock.URL, fastPolicy())
-	handshake(t, conn)
-
-	conn.seam.RLock()
-	current := conn.readFrom
-	conn.seam.RUnlock()
-	current.Close()
-
-	_, err := conn.Receive()
-	require.Error(t, err, "a refused reconnect must end the read rather than resume")
-
-	// Count CONNECTIONS, not reattaches: RejectReattach refuses before the session
-	// lookup, so the reattach counter never moves and cannot tell one attempt from two.
-	// One opened the session, one carried the refused reattach; a third means retried.
-	assert.Equal(t, 2, mock.ConnectionsAccepted(),
-		"a refusal is terminal: it must not be retried")
-	assert.Equal(t, 1, mock.SessionsOpened(),
-		"a refused reattach must not mint a session either")
 }
 
 func TestGivenSilentAdbClientAfterFreshSessionFallbackWhenGuardPollsThenTheWedgeIsBroken(t *testing.T) {
@@ -1327,7 +1273,7 @@ func TestGivenBenignErrorOutsideRefreshWhenAwaitingSuccessorThenNotTreatedAsClea
 	conn := newTestAdbConn(t, mock.URL, fastPolicy())
 	handshake(t, conn)
 
-	swapped, err := conn.awaitSuccessor(&wsCloseError{code: supersededCloseCode})
+	swapped, err := conn.awaitSuccessor(currentSocket(conn), &wsCloseError{code: supersededCloseCode})
 
 	assert.False(t, swapped, "outside a refresh, a clean close is a real end of connection")
 	assert.NoError(t, err, "the reactive path, not the swap, owns that end")
@@ -1364,7 +1310,7 @@ func TestGivenADrainingSwapWhenThePredecessorEndsThenOnlyTheEndItsKindExpectsCom
 			handshake(t, conn)
 			require.NoError(t, conn.refresh(context.Background(), nil))
 
-			swapped, err := conn.awaitSuccessor(testCase.readErr)
+			swapped, err := conn.awaitSuccessor(currentSocket(conn), testCase.readErr)
 
 			assert.Equal(t, testCase.wantSwapped, swapped)
 			if !testCase.wantSwapCut {
@@ -1463,7 +1409,7 @@ func TestGivenAStalledDrainWhenTheGuardFiresThenTheConnectionEnds(t *testing.T) 
 	assert.Equal(t, 2, mock.ConnectionsAccepted(), "no resume may follow the drop")
 	// The peer answers the guard's close frame with its own 1000. The guard set phaseClosed
 	// before it closed the socket, so the reader finds no drain to commit.
-	swapped, err := conn.awaitSuccessor(&wsCloseError{code: supersededCloseCode})
+	swapped, err := conn.awaitSuccessor(currentSocket(conn), &wsCloseError{code: supersededCloseCode})
 	assert.False(t, swapped, "the echo of the guard's own close must not commit the swap")
 	assert.NoError(t, err)
 }
@@ -1477,7 +1423,7 @@ func TestGivenATeardownDuringADrainWhenThePredecessorEndsThenItIsNoCut(t *testin
 	require.NoError(t, conn.refresh(context.Background(), nil))
 	conn.sockets.closeAll()
 
-	swapped, err := conn.awaitSuccessor(io.EOF)
+	swapped, err := conn.awaitSuccessor(currentSocket(conn), io.EOF)
 
 	assert.False(t, swapped)
 	assert.NoError(t, err, "a teardown is no cut")
@@ -1527,7 +1473,7 @@ func TestGivenFailedRefreshWhenReaderIsWaitingThenItIsReleasedWithTheReadError(t
 
 	waited := make(chan bool, 1)
 	go func() {
-		swapped, err := conn.awaitSuccessor(&wsCloseError{code: supersededCloseCode})
+		swapped, err := conn.awaitSuccessor(currentSocket(conn), &wsCloseError{code: supersededCloseCode})
 		assert.NoError(t, err, "a failed refresh is no cut")
 		waited <- swapped
 	}()

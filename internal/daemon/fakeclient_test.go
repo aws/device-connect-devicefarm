@@ -153,3 +153,54 @@ func (failing *failSecondLookup) GetSession(ctx context.Context, sessionARN stri
 	}
 	return failing.inner.GetSession(ctx, sessionARN, options...)
 }
+
+// failFirstLookups fails the first failures GetSession calls with err, then delegates, so a
+// test can end a tick's hold with a later answer.
+type failFirstLookups struct {
+	inner    session.RemoteAccessClient
+	failures int
+	err      error
+
+	callsMutex sync.Mutex
+	calls      int
+}
+
+func (failing *failFirstLookups) GetSession(ctx context.Context, sessionARN string,
+	options ...session.LookupOption) (session.RemoteAccessInfo, error) {
+	failing.callsMutex.Lock()
+	failing.calls++
+	call := failing.calls
+	failing.callsMutex.Unlock()
+	if call <= failing.failures {
+		return session.RemoteAccessInfo{}, failing.err
+	}
+	return failing.inner.GetSession(ctx, sessionARN, options...)
+}
+
+// callCount is how many lookups the wrapper has seen, failed ones included.
+func (failing *failFirstLookups) callCount() int {
+	failing.callsMutex.Lock()
+	defer failing.callsMutex.Unlock()
+	return failing.calls
+}
+
+// hangingLookups answers no lookup: each waits for its context to end, as a lookup over a dead
+// network path does, and is counted.
+type hangingLookups struct {
+	mutex sync.Mutex
+	calls int
+}
+
+func (hanging *hangingLookups) GetSession(ctx context.Context, _ string, _ ...session.LookupOption) (session.RemoteAccessInfo, error) {
+	hanging.mutex.Lock()
+	hanging.calls++
+	hanging.mutex.Unlock()
+	<-ctx.Done()
+	return session.RemoteAccessInfo{}, ctx.Err()
+}
+
+func (hanging *hangingLookups) callCount() int {
+	hanging.mutex.Lock()
+	defer hanging.mutex.Unlock()
+	return hanging.calls
+}

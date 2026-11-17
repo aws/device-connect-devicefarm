@@ -49,8 +49,8 @@ import (
 // a throttled burst. Four attempts always fit the refresh lookup's bound: three backoff
 // sleeps of up to 2, 4 and 8 s plus the adaptive token waits sit inside the renew margin,
 // and the typical case fits the attach bound too; a fifth attempt would run only when
-// the sleeps come up short. The caller bounds wall time. An error past the budget
-// detaches the device.
+// the sleeps come up short. The caller bounds wall time and decides what an error past
+// the budget does.
 const maxRetryAttempts = 4
 
 // LookupOption adjusts one GetSession call.

@@ -16,11 +16,13 @@ type socketSet struct {
 	mutex  sync.Mutex
 	closed bool
 	open   map[WSConn]struct{}
+	// closedSignal closes with the first closeAll, for a wait that must end at teardown.
+	closedSignal chan struct{}
 }
 
 // newSocketSet returns a set already holding first, the connection's opening websocket.
 func newSocketSet(first WSConn) *socketSet {
-	return &socketSet{open: map[WSConn]struct{}{first: {}}}
+	return &socketSet{open: map[WSConn]struct{}{first: {}}, closedSignal: make(chan struct{})}
 }
 
 // register adds socket to the set, reporting false when the set is already closed. A
@@ -52,6 +54,9 @@ func (s *socketSet) forget(socket WSConn) {
 // Idempotent: it empties the set.
 func (s *socketSet) closeAll() error {
 	s.mutex.Lock()
+	if !s.closed {
+		close(s.closedSignal)
+	}
 	s.closed = true
 	sockets := make([]WSConn, 0, len(s.open))
 	for socket := range s.open {
@@ -75,4 +80,9 @@ func (s *socketSet) isClosed() bool {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 	return s.closed
+}
+
+// whenClosed returns a channel that closes when teardown runs.
+func (s *socketSet) whenClosed() <-chan struct{} {
+	return s.closedSignal
 }

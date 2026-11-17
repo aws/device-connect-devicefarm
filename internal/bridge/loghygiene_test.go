@@ -71,7 +71,7 @@ func TestGivenAPresignedEndpointThatRefusesTheDialWhenEachSiteFailsThenTheLogCar
 				conn := newTestAdbConnOnRoute(t, testsupport.NewSessionEchoWSS(t).URL, fastPolicy(), RouteAdb, logger)
 				handshake(t, conn)
 				redirect(t, conn, testsupport.PresignedUnreachableEndpoint)
-				assert.False(t, conn.reconnectReactively(io.EOF), "a refused dial must not resume the session")
+				assert.False(t, conn.reconnectReactively(currentSocket(conn), io.EOF, inboundSide), "a refused dial must not resume the session")
 			}},
 		{name: "forwarded device stream", failureLine: `msg="failed to open a forwarded device stream"`,
 			run: func(t *testing.T, logger *slog.Logger) {

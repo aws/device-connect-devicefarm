@@ -41,11 +41,32 @@ type WSRefreshPolicy struct {
 	// ReattachTimeout bounds waiting for a successor's reattach ack. Defaults to
 	// defaultReattachTimeout; the daemon seeds it from the dial timeout.
 	ReattachTimeout time.Duration
+
+	// ReconnectHold is how long a connection whose websocket died keeps its local adb
+	// connection open while it retries the session resume. Defaults to
+	// defaultReconnectHold; the daemon seeds it from config.
+	ReconnectHold time.Duration
+
+	// ReconnectRetryDelay is the first wait between resume attempts; each later wait
+	// doubles, up to reconnectRetryMax. Defaults to defaultReconnectRetryDelay; a field so
+	// tests can shorten it.
+	ReconnectRetryDelay time.Duration
 }
 
 const (
 	// defaultReattachTimeout is the fallback for an unset ReattachTimeout.
 	defaultReattachTimeout = 10 * time.Second
+
+	// defaultReconnectHold is the fallback for an unset ReconnectHold.
+	defaultReconnectHold = 60 * time.Second
+
+	// defaultReconnectRetryDelay is the fallback for an unset ReconnectRetryDelay. Even
+	// jittered down it stays above the server's eviction pacing, so redials against a full
+	// pool evict at most one connection per attempt.
+	defaultReconnectRetryDelay = 2 * time.Second
+
+	// reconnectRetryMax caps the doubling wait between resume attempts.
+	reconnectRetryMax = 10 * time.Second
 
 	// defaultPollInterval is the fallback for an unset PollInterval.
 	defaultPollInterval = 100 * time.Millisecond
@@ -65,16 +86,16 @@ func (p WSRefreshPolicy) normalized() WSRefreshPolicy {
 	if p.ReattachTimeout <= 0 {
 		p.ReattachTimeout = defaultReattachTimeout
 	}
+	if p.ReconnectHold <= 0 {
+		p.ReconnectHold = defaultReconnectHold
+	}
+	if p.ReconnectRetryDelay <= 0 {
+		p.ReconnectRetryDelay = defaultReconnectRetryDelay
+	}
 	if p.PollInterval <= 0 {
 		p.PollInterval = defaultPollInterval
 	}
 	return p
-}
-
-// reactiveTimeout bounds a whole reactive recovery; both attach attempts share it.
-// Normalizes first: a zero ReattachTimeout would fail every reconnect at once.
-func (p WSRefreshPolicy) reactiveTimeout() time.Duration {
-	return 2 * p.normalized().ReattachTimeout
 }
 
 // WSDeadline is how long one websocket may live before it is presumed wedged: the
@@ -173,6 +194,14 @@ func runRefresher(ctx context.Context, conn *adbConn, policy WSRefreshPolicy, do
 			continue
 		}
 
+		// The websocket this poll judges, read once: the gate below voids the swap if a resume
+		// replaces it first. A resume since the last poll restarts the cycle from its dial, or
+		// the first poll after a long hold would force a swap of the fresh socket.
+		opened := conn.writeOpenedAt()
+		if opened.After(cycleStarted) {
+			interval, cycleStarted, hunting = policy.nextInterval(), opened, false
+		}
+
 		if !hunting {
 			if time.Since(cycleStarted) < interval {
 				continue
@@ -188,14 +217,13 @@ func runRefresher(ctx context.Context, conn *adbConn, policy WSRefreshPolicy, do
 			continue
 		}
 
-		// No gate on the expired path: there the refresh must happen regardless.
-		var gate func() bool
+		// The expired path swaps regardless of traffic: no quiet window.
+		quietWindow := time.Duration(0)
 		if decision == quiesceNow {
-			gate = func() bool { return conn.activity.quietFor() >= policy.QuietWindow }
+			quietWindow = policy.QuietWindow
 		}
 
-		beforeRefresh := conn.writeOpenedAt()
-		err := conn.refresh(ctx, gate)
+		err := conn.refresh(ctx, swapGate(conn, opened, quietWindow))
 		if err != nil {
 			conn.logger.Debug("websocket refresh failed", "error", err)
 			if policy.MaxFailures > 0 && conn.failureCount() >= policy.MaxFailures {
@@ -211,8 +239,17 @@ func runRefresher(ctx context.Context, conn *adbConn, policy WSRefreshPolicy, do
 
 		// Re-jitter every cycle.
 		interval = policy.nextInterval()
-		cycleStarted = nextCycleAnchor(beforeRefresh, conn.writeOpenedAt(), err != nil, time.Now())
+		cycleStarted = nextCycleAnchor(opened, conn.writeOpenedAt(), err != nil, time.Now())
 		hunting = false
+	}
+}
+
+// swapGate is refresh's gate for a swap judged on the websocket dialed at judged. refresh calls
+// it under the seam. A resume that replaced that websocket since voids the swap. A positive
+// quietWindow also demands that long a quiet gap.
+func swapGate(conn *adbConn, judged time.Time, quietWindow time.Duration) func() bool {
+	return func() bool {
+		return conn.openedAt.Equal(judged) && (quietWindow <= 0 || conn.activity.quietFor() >= quietWindow)
 	}
 }
 

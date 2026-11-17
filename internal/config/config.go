@@ -29,6 +29,8 @@ const (
 	wsRefreshIntervalEnvVar = "DEVICEFARM_CONNECT_REFRESH_MS"
 	freeSecondWaitEnvVar    = "DEVICEFARM_CONNECT_FREE_SECOND_WAIT_MS"
 	quietWindowEnvVar       = "DEVICEFARM_CONNECT_QUIESCE_MS"
+	reconnectHoldEnvVar     = "DEVICEFARM_CONNECT_RECONNECT_HOLD_MS"
+	endpointRefreshEnvVar   = "DEVICEFARM_CONNECT_ENDPOINT_REFRESH_MS"
 
 	deviceStreamStatusEnvVar = "DEVICEFARM_CONNECT_DEVICE_STREAM_STATUS_MS"
 	maxDeviceStreamsEnvVar   = "DEVICEFARM_CONNECT_MAX_DEVICE_STREAMS"
@@ -69,14 +71,20 @@ const (
 	// Consecutive failed refreshes tolerated before the connection is torn down.
 	DefaultMaxRefreshFailures = 3
 
+	// How long the bridge rides out a lost network path. A proxied connection keeps
+	// its local adb connection open while it retries the resume, and the endpoint
+	// refresh keeps the device through transient lookup failures. Under the server's
+	// grace for a session with no websocket, with margin.
+	DefaultReconnectHold = 60 * time.Second
+
 	// Pulls each refresh earlier by up to this fraction, never later, so concurrent
 	// connections do not swap together and overrun the server's per-host connection cap.
 	DefaultRefreshJitter = 0.10
 
 	// DefaultEndpointRefreshInterval is how often the daemon re-resolves the
-	// attached session's interactive endpoint. Renews the URL before
-	// endpointURLValidity lapses, with EndpointRenewMargin to spare.
-	DefaultEndpointRefreshInterval = 4 * time.Minute
+	// attached session's interactive endpoint. With a failed tick's ReconnectHold
+	// after it, it renews the URL EndpointRenewMargin before endpointURLValidity lapses.
+	DefaultEndpointRefreshInterval = 3*time.Minute + 30*time.Second
 
 	// Bounds each of the two status-word reads in a forwarded connection's
 	// prologue: one round trip to the endpoint, like DialTimeout.
@@ -125,8 +133,8 @@ const (
 	endpointURLValidity = 5 * time.Minute
 
 	// EndpointRenewMargin is the slack Validate demands between an endpoint's
-	// worst-case age and the URL going stale. It also bounds the daemon's refresh
-	// lookup, retries included.
+	// worst-case age and the URL going stale. It also bounds each refresh lookup,
+	// the SDK's retries included.
 	EndpointRenewMargin = 30 * time.Second
 
 	// websocketLifetimeCap is the longest any websocket may live, from its dial to
@@ -181,6 +189,9 @@ type ProxyConfig struct {
 	QuietWindow       time.Duration
 	QuiescePoll       time.Duration
 
+	// How long the bridge rides out a lost network path. See DefaultReconnectHold.
+	ReconnectHold time.Duration
+
 	// How often the daemon re-resolves the session ARN against AWS to renew its
 	// interactive endpoint. The control-plane re-resolve, not the websocket swap
 	// above; a swap dials whatever endpoint the latest re-resolve stored.
@@ -217,6 +228,7 @@ func Default() ProxyConfig {
 		FreeSecondWait:          DefaultFreeSecondWait,
 		QuietWindow:             DefaultQuietWindow,
 		QuiescePoll:             DefaultQuiescePoll,
+		ReconnectHold:           DefaultReconnectHold,
 		EndpointRefreshInterval: DefaultEndpointRefreshInterval,
 
 		DeviceStreamStatusTimeout: DefaultDeviceStreamStatusTimeout,
@@ -273,6 +285,9 @@ func (c ProxyConfig) Validate() error {
 	if c.QuietWindow <= 0 {
 		return fmt.Errorf("quiet window must be positive, got %s", c.QuietWindow)
 	}
+	if c.ReconnectHold <= 0 {
+		return fmt.Errorf("reconnect hold must be positive, got %s", c.ReconnectHold)
+	}
 	// Subtract and divide, do not add or multiply: a sum or product can overflow and pass.
 	swapBudget := websocketLifetimeCap - supersededDrainAllowance - c.FreeSecondWait
 	const roundTrips = 2 * bridge.AttachAttempts
@@ -280,12 +295,12 @@ func (c ProxyConfig) Validate() error {
 		return fmt.Errorf("websocket refresh interval %s, free-second wait %s, %d attach attempts of two round trips at the dial timeout %s and the server's %s drain of a superseded websocket must fit the websocket lifetime cap %s",
 			c.WSRefreshInterval, c.FreeSecondWait, bridge.AttachAttempts, c.DialTimeout, supersededDrainAllowance, websocketLifetimeCap)
 	}
-	// A swap can dial a URL one EndpointRefreshInterval old, so renewal must stay
-	// ahead of expiry with margin. Subtract, do not add: interval+margin can
-	// overflow and pass.
-	if c.EndpointRefreshInterval > endpointURLValidity-EndpointRenewMargin {
-		return fmt.Errorf("endpoint refresh interval %s leaves less than %s of margin before an endpoint URL expires (validity %s)",
-			c.EndpointRefreshInterval, EndpointRenewMargin, endpointURLValidity)
+	// A failed tick keeps the device on the stored URL through its hold, so a swap can dial
+	// a URL one EndpointRefreshInterval plus one ReconnectHold old. Renewal must stay ahead
+	// of expiry with margin. Subtract, do not add: a sum can overflow and pass.
+	if c.ReconnectHold > endpointURLValidity-EndpointRenewMargin-c.EndpointRefreshInterval {
+		return fmt.Errorf("endpoint refresh interval %s plus reconnect hold %s leaves less than %s of margin before an endpoint URL expires (validity %s)",
+			c.EndpointRefreshInterval, c.ReconnectHold, EndpointRenewMargin, endpointURLValidity)
 	}
 	if c.DeviceStreamStatusTimeout <= 0 {
 		return fmt.Errorf("device stream status timeout must be positive, got %s", c.DeviceStreamStatusTimeout)
@@ -354,13 +369,15 @@ func countFromEnv(name string, fallback int) int {
 // time.Duration once scaled to nanoseconds.
 const maxDurationMillis = int(math.MaxInt64 / int64(time.Millisecond))
 
-// WithRefreshOverridesFromEnv returns a copy of c with the websocket-refresh
-// cadence taken from the hidden env overrides. Each field falls back
+// WithRefreshOverridesFromEnv returns a copy of c with the refresh and hold
+// timings taken from the hidden env overrides. Each field falls back
 // independently. Only the daemon body calls it.
 func (c ProxyConfig) WithRefreshOverridesFromEnv() ProxyConfig {
 	c.WSRefreshInterval = durationFromEnv(wsRefreshIntervalEnvVar, c.WSRefreshInterval)
 	c.FreeSecondWait = durationFromEnv(freeSecondWaitEnvVar, c.FreeSecondWait)
 	c.QuietWindow = durationFromEnv(quietWindowEnvVar, c.QuietWindow)
+	c.ReconnectHold = durationFromEnv(reconnectHoldEnvVar, c.ReconnectHold)
+	c.EndpointRefreshInterval = durationFromEnv(endpointRefreshEnvVar, c.EndpointRefreshInterval)
 	return c
 }
 

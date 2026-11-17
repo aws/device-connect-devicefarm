@@ -148,18 +148,22 @@ func TestGivenUnsetTimeoutsWhenNormalizedThenDefaultsApply(t *testing.T) {
 
 	assert.Equal(t, defaultPollInterval, policy.PollInterval)
 	assert.Equal(t, defaultReattachTimeout, policy.ReattachTimeout)
-	assert.Equal(t, 2*defaultReattachTimeout, policy.reactiveTimeout())
+	assert.Equal(t, defaultReconnectHold, policy.ReconnectHold)
+	assert.Equal(t, defaultReconnectRetryDelay, policy.ReconnectRetryDelay)
 }
 
 func TestGivenExplicitTimeoutsWhenNormalizedThenExplicitValuesWin(t *testing.T) {
 	policy := WSRefreshPolicy{
-		PollInterval:    5 * time.Millisecond,
-		ReattachTimeout: 2 * time.Second,
+		PollInterval:        5 * time.Millisecond,
+		ReattachTimeout:     2 * time.Second,
+		ReconnectHold:       3 * time.Second,
+		ReconnectRetryDelay: 50 * time.Millisecond,
 	}.normalized()
 
 	assert.Equal(t, 5*time.Millisecond, policy.PollInterval)
 	assert.Equal(t, 2*time.Second, policy.ReattachTimeout)
-	assert.Equal(t, 4*time.Second, policy.reactiveTimeout())
+	assert.Equal(t, 3*time.Second, policy.ReconnectHold)
+	assert.Equal(t, 50*time.Millisecond, policy.ReconnectRetryDelay)
 }
 
 func TestGivenDisabledRefreshingWhenNormalizedThenIntervalStaysZero(t *testing.T) {

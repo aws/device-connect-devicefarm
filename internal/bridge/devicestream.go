@@ -113,12 +113,13 @@ var deviceTransportRequest, _ = adbwire.EncodeRequest(deviceTransportService)
 // pipe starts. On any failure the connection is closed and nothing is returned, so the
 // caller closes the app socket with zero bytes written, as a real adb host does.
 //
-// ctx bounds the dial only; each prologue read is bounded by statusTimeout. features: the
-// attachment's parked websocket and refusal gate (see openSession); nil dials cold and asks
-// nothing. target is the forward rule's device spec. activity is one tracker per stream, never shared: a write blocked on one
-// stream would otherwise hold every sharer's refresher off its quiet window. It must not be nil,
-// because every mark dereferences it. errAdbConnClosed also covers a detach before the dial: the
-// caller closes the app socket as it does for a refusal.
+// ctx bounds the dial and the prologue: a cancel closes the connection. statusTimeout bounds
+// each prologue read. features: the attachment's parked websocket and refusal gate (see
+// openSession); nil dials cold and asks nothing. target is the forward rule's device spec.
+// activity is one tracker per stream, never shared: a write blocked on one stream would otherwise
+// hold every sharer's refresher off its quiet window. It must not be nil, because every mark
+// dereferences it. errAdbConnClosed also covers a detach before the dial: the caller closes the
+// app socket as it does for a refusal.
 func openDeviceStream(ctx context.Context, dialer *WSDialer, device *ActiveDevice, arn string,
 	features *attachmentFeatures, target adbwire.AdbSpec, policy WSRefreshPolicy, statusTimeout time.Duration,
 	activity *activityTracker, logger *slog.Logger) (*adbConn, []byte, error) {
@@ -141,8 +142,13 @@ func openDeviceStream(ctx context.Context, dialer *WSDialer, device *ActiveDevic
 			// fresh-session fallback is refused; withTerminalSessionGone says why.
 			conn := newAdbConn(dialer, device, arn, RouteAdb, ws, openedAt, policy, activity, logger,
 				withTerminalSessionGone(), withRefusalGate(features.refusalGate()), withSelectedSession(sessionUUID))
+			// The pipe's watcher starts only after the prologue, so a device remove must end a
+			// hold the prologue's write starts.
+			release := closeOnCancel(ctx, conn)
 			var err error
-			if leftover, err = playPrologue(conn, deviceService, statusTimeout); err != nil {
+			leftover, err = playPrologue(conn, deviceService, statusTimeout)
+			release()
+			if err != nil {
 				conn.Close()
 				return nil, err
 			}

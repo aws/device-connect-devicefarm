@@ -4,6 +4,7 @@
 package config
 
 import (
+	"cmp"
 	"math"
 	"os"
 	"strconv"
@@ -29,6 +30,7 @@ func TestGivenDefaultConfigWhenConstructedThenHasExpectedDefaults(t *testing.T) 
 	assert.Equal(t, DefaultFreeSecondWait, cfg.FreeSecondWait)
 	assert.Equal(t, DefaultQuietWindow, cfg.QuietWindow)
 	assert.Equal(t, DefaultQuiescePoll, cfg.QuiescePoll)
+	assert.Equal(t, DefaultReconnectHold, cfg.ReconnectHold)
 }
 
 func TestGivenValidDefaultsWhenValidatedThenAccepted(t *testing.T) {
@@ -48,13 +50,18 @@ func TestGivenInvalidFieldValuesWhenValidatedThenRejected(t *testing.T) {
 		{name: "zero dial timeout", mutate: func(cfg *ProxyConfig) { cfg.DialTimeout = 0 }},
 		{name: "zero free-second wait", mutate: func(c *ProxyConfig) { c.FreeSecondWait = 0 }},
 		{name: "zero quiet window", mutate: func(c *ProxyConfig) { c.QuietWindow = 0 }},
-		// A swap dials an endpoint up to one EndpointRefreshInterval old, so an
-		// interval at or past the URL validity lets a swap dial an expired URL.
+		{name: "zero reconnect hold", mutate: func(cfg *ProxyConfig) { cfg.ReconnectHold = 0 }},
+		// A swap dials an endpoint up to one EndpointRefreshInterval plus one ReconnectHold
+		// old, so either past its share of the URL validity lets a swap dial an expired URL.
+		{name: "reconnect hold outliving the endpoint url",
+			mutate: func(cfg *ProxyConfig) { cfg.ReconnectHold = 2 * time.Minute }},
 		{name: "endpoint refresh too close to url expiry",
 			mutate: func(c *ProxyConfig) { c.EndpointRefreshInterval = endpointURLValidity }},
 		// The margin check must not overflow into a pass.
 		{name: "endpoint refresh at the maximum duration",
 			mutate: func(c *ProxyConfig) { c.EndpointRefreshInterval = math.MaxInt64 }},
+		{name: "reconnect hold at the maximum duration",
+			mutate: func(cfg *ProxyConfig) { cfg.ReconnectHold = math.MaxInt64 }},
 	}
 
 	for _, tc := range tests {
@@ -194,39 +201,56 @@ func TestGivenReverseOffWhenConvertedToDaemonArgsThenTheFlagIsAbsent(t *testing.
 }
 
 func TestGivenRefreshEnvOverrideWhenReadFromEnvThenPositiveMillisWinElseFallback(t *testing.T) {
-	tests := []struct {
+	overrides := []struct {
+		name     string
+		envVar   string
+		fallback time.Duration
+		read     func(ProxyConfig) time.Duration
+	}{
+		{name: "websocket refresh interval", envVar: wsRefreshIntervalEnvVar, fallback: DefaultWSRefreshInterval,
+			read: func(cfg ProxyConfig) time.Duration { return cfg.WSRefreshInterval }},
+		{name: "reconnect hold", envVar: reconnectHoldEnvVar, fallback: DefaultReconnectHold,
+			read: func(cfg ProxyConfig) time.Duration { return cfg.ReconnectHold }},
+		{name: "endpoint refresh interval", envVar: endpointRefreshEnvVar, fallback: DefaultEndpointRefreshInterval,
+			read: func(cfg ProxyConfig) time.Duration { return cfg.EndpointRefreshInterval }},
+	}
+	values := []struct {
 		name string
 		// set reports whether the env var should be set at all, and to what.
 		set   bool
 		value string
-		want  time.Duration
+		// want is the duration read back; zero means the override's fallback.
+		want time.Duration
 	}{
-		{name: "unset falls back", set: false, want: DefaultWSRefreshInterval},
+		{name: "unset falls back", set: false},
 		{name: "positive millis override", set: true, value: "500", want: 500 * time.Millisecond},
-		{name: "empty falls back", set: true, value: "", want: DefaultWSRefreshInterval},
-		{name: "zero falls back", set: true, value: "0", want: DefaultWSRefreshInterval},
-		{name: "negative falls back", set: true, value: "-100", want: DefaultWSRefreshInterval},
-		{name: "garbage falls back", set: true, value: "abc", want: DefaultWSRefreshInterval},
+		{name: "empty falls back", set: true, value: ""},
+		{name: "zero falls back", set: true, value: "0"},
+		{name: "negative falls back", set: true, value: "-100"},
+		{name: "garbage falls back", set: true, value: "abc"},
 		// These two wrap to a negative duration and to exactly zero. See durationFromEnv.
-		{name: "overflow to negative falls back", set: true, value: "9223372036855", want: DefaultWSRefreshInterval},
-		{name: "overflow to zero falls back", set: true, value: "4611686018427387904", want: DefaultWSRefreshInterval},
+		{name: "overflow to negative falls back", set: true, value: "9223372036855"},
+		{name: "overflow to zero falls back", set: true, value: "4611686018427387904"},
 		{name: "the largest non-overflowing count is honored", set: true, value: "9223372036854",
 			want: 9223372036854 * time.Millisecond},
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.set {
-				t.Setenv(wsRefreshIntervalEnvVar, tc.value)
-			} else {
-				// t.Setenv both sets and (via cleanup) restores the var; there is no
-				// t.Unsetenv, so clear it explicitly to model the unset case.
-				t.Setenv(wsRefreshIntervalEnvVar, "")
-				require.NoError(t, os.Unsetenv(wsRefreshIntervalEnvVar))
-			}
+	for _, override := range overrides {
+		for _, testCase := range values {
+			t.Run(override.name+": "+testCase.name, func(t *testing.T) {
+				if testCase.set {
+					t.Setenv(override.envVar, testCase.value)
+				} else {
+					// t.Setenv both sets and (via cleanup) restores the var; there is no
+					// t.Unsetenv, so clear it explicitly to model the unset case.
+					t.Setenv(override.envVar, "")
+					require.NoError(t, os.Unsetenv(override.envVar))
+				}
 
-			assert.Equal(t, tc.want, Default().WithRefreshOverridesFromEnv().WSRefreshInterval)
-		})
+				want := cmp.Or(testCase.want, override.fallback)
+				assert.Equal(t, want, override.read(Default().WithRefreshOverridesFromEnv()))
+			})
+		}
 	}
 }
 
@@ -240,18 +264,47 @@ func TestGivenOneRefreshOverrideSetWhenReadFromEnvThenOtherFieldsKeepTheirValues
 	assert.Equal(t, 250*time.Millisecond, cfg.WSRefreshInterval)
 	assert.Equal(t, DefaultFreeSecondWait, cfg.FreeSecondWait)
 	assert.Equal(t, DefaultQuietWindow, cfg.QuietWindow)
+	assert.Equal(t, DefaultReconnectHold, cfg.ReconnectHold)
+	assert.Equal(t, DefaultEndpointRefreshInterval, cfg.EndpointRefreshInterval)
 }
 
 func TestGivenAllRefreshOverridesSetWhenReadFromEnvThenEachFieldTakesItsOwnValue(t *testing.T) {
 	t.Setenv(wsRefreshIntervalEnvVar, "1500")
 	t.Setenv(freeSecondWaitEnvVar, "800")
 	t.Setenv(quietWindowEnvVar, "50")
+	t.Setenv(reconnectHoldEnvVar, "3000")
+	t.Setenv(endpointRefreshEnvVar, "9000")
 
 	cfg := Default().WithRefreshOverridesFromEnv()
 
 	assert.Equal(t, 1500*time.Millisecond, cfg.WSRefreshInterval)
 	assert.Equal(t, 800*time.Millisecond, cfg.FreeSecondWait)
 	assert.Equal(t, 50*time.Millisecond, cfg.QuietWindow)
+	assert.Equal(t, 3*time.Second, cfg.ReconnectHold)
+	assert.Equal(t, 9*time.Second, cfg.EndpointRefreshInterval)
+}
+
+func TestGivenALongerReconnectHoldOverrideWhenValidatedThenItPassesOnlyWithAShorterEndpointRefresh(t *testing.T) {
+	// The default hold already fills the gap between the endpoint refresh and the URL's expiry
+	// less the margin, so a longer hold needs a shorter refresh.
+	t.Setenv(reconnectHoldEnvVar, "120000")
+	alone := Default().WithRefreshOverridesFromEnv()
+	require.Equal(t, 2*time.Minute, alone.ReconnectHold, "the override is read as given, not clamped")
+	require.Error(t, alone.Validate(), "the hold would outlive the stored endpoint URL")
+
+	t.Setenv(endpointRefreshEnvVar, "60000")
+	paired := Default().WithRefreshOverridesFromEnv()
+
+	require.NoError(t, paired.Validate())
+}
+
+func TestGivenAHoldThatEndsExactlyAtTheRenewMarginWhenValidatedThenItPassesAndOneMillisecondMoreFails(t *testing.T) {
+	cfg := Default()
+	cfg.ReconnectHold = endpointURLValidity - EndpointRenewMargin - cfg.EndpointRefreshInterval
+	require.NoError(t, cfg.Validate(), "the boundary itself is allowed")
+
+	cfg.ReconnectHold += time.Millisecond
+	require.Error(t, cfg.Validate())
 }
 
 func TestGivenDefaultConfigWhenConstructedThenTheNewKnobsCarryTheirDefaults(t *testing.T) {

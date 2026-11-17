@@ -217,3 +217,22 @@ func TestGivenRealWebsocketWhenForgottenThenTheUnderlyingConnectionCloses(t *tes
 	assert.NoError(t, set.closeAll(), "teardown must report nothing for an already-retired socket")
 	assert.Error(t, socket.Close(), "the underlying websocket must really be closed")
 }
+
+func TestGivenAnOpenSetWhenTornDownThenTheClosedSignalClosesOnce(t *testing.T) {
+	// A hold's dial or retry wait parks on the signal, so it must close at teardown and only then.
+	set := newSocketSet(&countingSocket{})
+	select {
+	case <-set.whenClosed():
+		t.Fatal("the signal must stay open before teardown")
+	default:
+	}
+
+	require.NoError(t, set.closeAll())
+
+	select {
+	case <-set.whenClosed():
+	default:
+		t.Fatal("the signal must close with teardown")
+	}
+	assert.NotPanics(t, func() { set.closeAll() }, "a second teardown must not close the signal again")
+}

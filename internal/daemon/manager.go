@@ -57,9 +57,9 @@ var resolveTimeout = 8 * time.Second
 // A var so tests can shrink it.
 var sessionStatusTimeout = 2 * time.Second
 
-// refreshLookupTimeout bounds the refresh tick's lookup. No client waits on a tick, so it
-// gets the whole renew margin: room for the SDK's spaced retries after a throttle, and the
-// stored URL outlives the tick. A var so tests can shrink it.
+// refreshLookupTimeout bounds each lookup of a refresh tick. No client waits on a tick, so it
+// gets the whole renew margin: room for the SDK's spaced retries after a throttle. A var so
+// tests can shrink it.
 var refreshLookupTimeout = config.EndpointRenewMargin
 
 // spawnDaemon launches the detached daemon child and returns its process handle and
@@ -453,6 +453,7 @@ func (m *DaemonManager) refreshPolicy() bridge.WSRefreshPolicy {
 		Jitter:          config.DefaultRefreshJitter,
 		MaxFailures:     config.DefaultMaxRefreshFailures,
 		ReattachTimeout: m.config.DialTimeout,
+		ReconnectHold:   m.config.ReconnectHold,
 	}
 }
 
@@ -882,16 +883,18 @@ func (m *DaemonManager) refusalHandler(ctx context.Context) bridge.RefusalHandle
 	}
 }
 
-// refreshEndpointOnce performs a single refresh: if a device is attached, it
-// re-resolves the session under refreshLookupTimeout and updates the stored endpoint
-// in place. An error past the SDK's retry budget or that bound detaches the device:
-// its session cannot be resolved, so the stored endpoint lapses before the next tick
-// and every later dial fails.
-// Detaching on the first failed tick rather than tolerating a few (a credential
-// expiry mid-session, e.g. ambient temporary credentials lapsing, presents this
-// way) is the deliberate trade-off: surface a dead session promptly for a
-// single-user local tool rather than keep a device that can no longer be renewed.
-// The verdict only words the reason the detach records; it does not decide it here.
+// lookupRetryDelay is the wait after each failed lookup of a refresh tick. A var so tests can shrink it.
+var lookupRetryDelay = 10 * time.Second
+
+// refreshEndpointOnce is one refresh tick: with a device attached, it re-resolves the session
+// and stores the renewed endpoint in place. A failure detachReason classifies (not found,
+// ended, expired credentials, unreadable) detaches the device at once. Any other failure
+// (network, throttle, server error) keeps the device and retries the lookup for up to
+// ReconnectHold from the tick's start, then detaches with the last failure's reason. Each
+// lookup runs under refreshLookupTimeout and ends with the hold. config.Validate keeps
+// EndpointRefreshInterval + ReconnectHold at least EndpointRenewMargin inside the URL's
+// validity, so the hold ends before the stored URL lapses. One tick runs for ReconnectHold at
+// most.
 // The ARN guards on UpdateEndpoint and ClearMatching keep a refresh that races a
 // remove or a switch to a DIFFERENT device from disturbing the newer device; a same-ARN remove-then-re-add inside
 // the refresh window is an accepted limitation (see ClearMatching). It returns
@@ -902,7 +905,12 @@ func (m *DaemonManager) refreshEndpointOnce(ctx context.Context, device *bridge.
 		return false
 	}
 
-	verdict, err := m.lookUpSession(ctx, current.ARN, refreshLookupTimeout)
+	holdCtx, endHold := context.WithTimeout(ctx, m.config.ReconnectHold)
+	defer endHold()
+	verdict, err := m.lookUpSession(holdCtx, current.ARN, refreshLookupTimeout)
+	if err != nil && !verdict.Detach && holdCtx.Err() == nil {
+		verdict, err = m.retryLookupThroughHold(holdCtx, device, current, verdict, err)
+	}
 	if err != nil {
 		// Do not detach on a cancelled context: that is the daemon shutting down,
 		// not a dead session, and the device state is about to be torn down anyway.
@@ -922,6 +930,49 @@ func (m *DaemonManager) refreshEndpointOnce(ctx context.Context, device *bridge.
 	// The device changed under us (removed or replaced) between the read and the
 	// update; the newer state wins and this refresh is a no-op.
 	return false
+}
+
+// retryLookupThroughHold retries the lookup of current's session lookupRetryDelay after each
+// transient failure, the first being (verdict, err), until holdCtx ends. It returns the first
+// success or classified failure. Else it returns the last transient failure when the hold ends,
+// the daemon stops, or the attachment changes (the caller's ARN guard then skips the detach). A
+// lookup that the hold's end cuts short does not replace the failure before it: that one says more.
+func (manager *DaemonManager) retryLookupThroughHold(holdCtx context.Context, device *bridge.ActiveDevice,
+	current bridge.DeviceInfo, verdict bridge.SessionVerdict, err error) (bridge.SessionVerdict, error) {
+	manager.logger.Warn("could not renew the session endpoint; keeping the device and retrying",
+		"error", err, "device", current.Label, "for", manager.config.ReconnectHold)
+
+	for failures := 1; sleepUnlessDone(holdCtx, lookupRetryDelay); failures++ {
+		if attached, present := device.Current(); !present || attached.ARN != current.ARN {
+			return verdict, err
+		}
+		retried, retryErr := manager.lookUpSession(holdCtx, current.ARN, refreshLookupTimeout)
+		if retryErr == nil {
+			manager.logger.Info("session endpoint renewed after failed lookups", "device", current.Label, "failures", failures)
+			return retried, nil
+		}
+		if holdCtx.Err() != nil {
+			return verdict, err
+		}
+		verdict, err = retried, retryErr
+		if verdict.Detach {
+			return verdict, err
+		}
+		manager.logger.Debug("session lookup failed again; keeping the device", "error", err, "device", current.Label)
+	}
+	return verdict, err
+}
+
+// sleepUnlessDone waits for delay and reports true, or false when ctx ends first.
+func sleepUnlessDone(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // errChildExited is waitUntilRunning's error when the child exits before it reports ready.

@@ -26,9 +26,9 @@ var errReattachIndeterminate = errors.New("reattach outcome is indeterminate")
 // errAdbConnClosed means the connection has been torn down.
 var errAdbConnClosed = errors.New("adb connection is closed")
 
-// AttachAttempts is one attempt plus one retry. Retrying harder just stalls the adb
-// client, since each attempt carries its own timeout. Exported: the config's Validate
-// counts it into a websocket's longest life.
+// AttachAttempts is one attempt plus one retry, for the proactive refresh. A failed refresh
+// keeps the predecessor in service, so more retries only stall the adb client. Exported: the
+// config's Validate counts it into a websocket's longest life.
 const AttachAttempts = 2
 
 // startRefreshLocked moves the machine into phaseRefreshing and arms the outcome
@@ -126,7 +126,7 @@ func (c *adbConn) refresh(ctx context.Context, gate func() bool) error {
 	return nil
 }
 
-// attachSuccessorRetrying is attachSuccessor plus one retry, used by both attach paths.
+// attachSuccessorRetrying is attachSuccessor plus one retry, for the proactive refresh.
 // An indeterminate ack is retried too: a host that drops the socket mid-reattach sends no
 // frame.
 //
@@ -147,10 +147,7 @@ func (c *adbConn) attachSuccessorRetrying(ctx context.Context, sessionUUID strin
 		}
 		// Retry only failures a second try could answer differently. A cancelled ctx needs no
 		// check: the next dial fails at once.
-		if errors.Is(err, ErrSessionGone) || errors.Is(err, errAdbConnClosed) {
-			return nil, time.Time{}, keepIndeterminateTaint(indeterminate, err)
-		}
-		if _, stopping := c.device.detachIfSessionStopping(c.arn, err); stopping {
+		if c.isTerminalAttachFailure(err) {
 			return nil, time.Time{}, keepIndeterminateTaint(indeterminate, err)
 		}
 		if attempt < AttachAttempts {
@@ -207,7 +204,7 @@ func (c *adbConn) attachSuccessor(ctx context.Context, sessionUUID string) (WSCo
 
 	// The UUID is on the wire, so every failure below is indeterminate. Only an explicit
 	// ERROR refusal proves nothing took over.
-	frame, err := readControlFrameWithin(successor, c.policy.ReattachTimeout)
+	frame, err := readControlFrameWithin(successor, c.ackTimeout(ctx))
 	if err != nil {
 		c.sockets.forget(successor)
 		return nil, time.Time{}, fmt.Errorf("read reattach ack: %w: %w", errReattachIndeterminate, err)
@@ -230,6 +227,69 @@ func (c *adbConn) attachSuccessor(ctx context.Context, sessionUUID string) (WSCo
 		return nil, time.Time{}, fmt.Errorf("%w: unexpected control frame %s acking a reattach",
 			errReattachIndeterminate, frame.arm)
 	}
+}
+
+// ackTimeout is ReattachTimeout, capped at ctx's time left, so an ack wait ends with the hold.
+func (connection *adbConn) ackTimeout(ctx context.Context) time.Duration {
+	within := connection.policy.ReattachTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		within = min(within, time.Until(deadline))
+	}
+	return within
+}
+
+// attachWithinHold retries attachSuccessor until one succeeds, endsHold says stop, or
+// ReconnectHold runs out. One attempt at a time: the server takes each reattach as a takeover,
+// and two at once can end the session. Teardown ends a dial in flight or a wait.
+func (connection *adbConn) attachWithinHold(sessionUUID string) (successor WSConn, openedAt time.Time, attempts int, err error) {
+	hold := connection.policy.ReconnectHold
+	ctx, cancel := context.WithTimeout(context.Background(), hold)
+	defer cancel()
+	go func() {
+		select {
+		case <-connection.sockets.whenClosed():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	delay := connection.policy.ReconnectRetryDelay
+	for attempts = 1; ; attempts++ {
+		successor, openedAt, err = connection.attachSuccessor(ctx, sessionUUID)
+		if err == nil {
+			return successor, openedAt, attempts, nil
+		}
+		if connection.endsHold(err) {
+			return nil, time.Time{}, attempts, err
+		}
+		// Not on a teardown's cancel: that is no failed resume.
+		if attempts == 1 && ctx.Err() == nil {
+			connection.logger.Warn("the connection to the device dropped; holding the adb connection open while the session is resumed",
+				"session", sessionUUID, "for", hold, "error", err)
+		}
+		// ctx ends at teardown too: the watcher above cancels it.
+		if !sleepFor(ctx, nil, jitteredDelay(delay)) {
+			return nil, time.Time{}, attempts, fmt.Errorf("resume the session within %s, %d attempts: %w", hold, attempts, err)
+		}
+		delay = min(2*delay, reconnectRetryMax)
+	}
+}
+
+// isTerminalAttachFailure reports whether no later attempt can answer err differently: a
+// refusal, teardown, or a session the relay reports stopping. The stopping check detaches the
+// device.
+func (connection *adbConn) isTerminalAttachFailure(err error) bool {
+	if errors.Is(err, ErrSessionGone) || errors.Is(err, errAdbConnClosed) {
+		return true
+	}
+	_, stopping := connection.device.detachIfSessionStopping(connection.arn, err)
+	return stopping
+}
+
+// endsHold reports whether err ends the hold: a terminal attach failure, or a session-ended
+// close in place of the ack. Other failures may pass once the path is back.
+func (connection *adbConn) endsHold(err error) bool {
+	return isCloseWithCode(err, sessionEndedCloseCode) || connection.isTerminalAttachFailure(err)
 }
 
 // endOnSessionGoneLocked ends the connection after a refused reattach on a connection that
@@ -339,8 +399,8 @@ func (c *adbConn) failRefreshLocked(refreshFailed chan struct{}) {
 
 // discardSuccessorLocked ends a refresh with phaseClosed: discards the successor (nil is
 // fine) and releases any parked reader. Called with the seam held; releases it. For a Close
-// that raced the attach, whose TryLock failed against this lock, and for a refused reattach
-// that is terminal for the connection.
+// that raced the attach, whose TryLock failed against this lock, for a refused reattach
+// that is terminal for the connection, and for a failed reactive hold.
 func (c *adbConn) discardSuccessorLocked(successor WSConn, refreshFailed chan struct{}) {
 	c.phase = phaseClosed
 	c.seam.Unlock()
@@ -359,13 +419,39 @@ func (c *adbConn) dropPoisonedPredecessor(poisoned WSConn) {
 	c.sockets.forget(poisoned)
 }
 
-// reconnectReactively resumes the session after an unexpected websocket failure in steady
-// state, retrying once. Reports whether reads may continue.
+// pumpSide names the pipe pump whose socket failed.
+type pumpSide int
+
+const (
+	inboundSide pumpSide = iota
+	outboundSide
+)
+
+// reconnectReactively resumes the session when failed, the websocket in service, dies with
+// cause. The local adb connection stays open for up to ReconnectHold meanwhile. Reports whether
+// side's pump has a live websocket: resumed here, or already moved off failed. A failed hold
+// closes the connection; the dead socket back in service would only start another hold.
 //
-// Lossy: the server drops the chunk in flight when a websocket dies abnormally, so up to
-// one read chunk is missing. The outcome, resumed or not, is logged at Warn.
-func (c *adbConn) reconnectReactively(readErr error) bool {
+// Either pump drives it; the seam serializes them, and the second finds its socket replaced.
+// Lossy: the server drops the chunk in flight when a websocket dies abnormally, so up to one
+// read chunk is missing. The outcome is logged at Warn, except a teardown or a detach, which log
+// their own reason.
+func (c *adbConn) reconnectReactively(failed WSConn, cause error, side pumpSide) bool {
 	c.seam.Lock()
+	if c.phase == phaseClosed {
+		c.seam.Unlock()
+		return false
+	}
+	// This pump is already off failed: the other pump resumed, or for the writer a refresh moved
+	// writeTo. Not readFrom in a drain: the reader judges that predecessor's end itself.
+	inService := c.readFrom
+	if side == outboundSide {
+		inService = c.writeTo
+	}
+	if inService != failed {
+		c.seam.Unlock()
+		return true
+	}
 	if c.phase != phaseSteady {
 		c.seam.Unlock()
 		return false
@@ -373,28 +459,24 @@ func (c *adbConn) reconnectReactively(readErr error) bool {
 	sessionUUID, nextReady, refreshFailed := c.startRefreshLocked()
 
 	c.logger.Debug("adb websocket failed unexpectedly; attempting to resume the session",
-		"session", sessionUUID, "error", readErr)
+		"session", sessionUUID, "error", cause)
+	started := time.Now()
 
-	ctx, cancel := context.WithTimeout(context.Background(), c.policy.reactiveTimeout())
-	defer cancel()
-
-	// Lock held across the dial and ack, as in refresh, so a Send waits instead of failing
-	// mid-recovery.
-	successor, openedAt, err := c.attachSuccessorRetrying(ctx, sessionUUID)
+	// Lock held across the hold, as in refresh, so a Send waits instead of failing mid-recovery.
+	successor, openedAt, attempts, err := c.attachWithinHold(sessionUUID)
 	if err != nil {
 		// Teardown first, as in refresh: a Close mid-attach is no failure to warn about.
 		if c.unwindIfClosedLocked(successor, refreshFailed) {
 			return false
 		}
-		// The relay's stopping close detached the device; the detach's Warn already says why.
-		if IsSessionStopping(err) {
-			c.failRefreshLocked(refreshFailed)
-			return false
+		// A stopping close or an endpoint miss means the device detached; its detach says why.
+		if !IsSessionStopping(err) && !errors.Is(err, errAdbConnClosed) {
+			c.logger.Warn("could not resume the adb session", "session", sessionUUID,
+				"attempts", attempts, "after", time.Since(started).Round(time.Second), "error", err)
 		}
-		c.logger.Warn("could not resume the adb session", "session", sessionUUID, "error", err)
-		c.failRefreshLocked(refreshFailed)
-		// The dead predecessor returns to service only to fail its next read, so the stream is
-		// over: ask about the session as refresh does.
+		c.discardSuccessorLocked(nil, refreshFailed)
+		c.Close()
+		// The stream is over: ask about the session as refresh does.
 		if c.terminalSessionGone && errors.Is(err, ErrSessionGone) {
 			go c.lookUpGoneSession()
 		}
@@ -418,6 +500,6 @@ func (c *adbConn) reconnectReactively(readErr error) bool {
 
 	c.sockets.forget(dead)
 	c.logger.Warn("resumed the adb session on a new websocket (bytes in flight may be lost)",
-		"session", sessionUUID, "error", readErr)
+		"session", sessionUUID, "attempts", attempts, "after", time.Since(started).Round(time.Second), "error", cause)
 	return true
 }

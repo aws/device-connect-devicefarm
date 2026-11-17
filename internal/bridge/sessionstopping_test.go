@@ -103,7 +103,7 @@ func TestGivenAStoppingCloseOnAReactiveResumeWhenAReadFailsThenTheDeviceDetaches
 	handshake(t, conn)
 	mock.CloseNewConnections(sessionStoppingCloseCode, relayStoppingReason)
 
-	resumed := conn.reconnectReactively(errors.New("the websocket failed"))
+	resumed := conn.reconnectReactively(currentSocket(conn), errors.New("the websocket failed"), inboundSide)
 
 	assert.False(t, resumed)
 	assertStoppingDetach(t, conn.device, defaultStopping)

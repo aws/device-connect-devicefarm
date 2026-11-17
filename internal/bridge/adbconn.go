@@ -214,31 +214,37 @@ func newAdbConn(dialer *WSDialer, device *ActiveDevice, arn string, route Route,
 	return conn
 }
 
-// Send writes data to whichever websocket the server is currently listening to.
+// Send writes data to whichever websocket the server is currently listening to. A write that
+// fails in steady state resumes the session (reconnectReactively) and goes out again on the
+// new websocket. A failed write's frame never arrives whole, so the resend duplicates nothing.
 //
 // The read lock is held across the underlying Send, so a refresher waits for an in-flight
 // write. Safe only because sendDeadline bounds every write.
 func (c *adbConn) Send(data []byte) error {
-	c.seam.RLock()
-	target := c.writeTo
-	phase := c.phase
-	if phase == phaseClosed || target == nil {
-		closedErr := c.closedErrLocked()
+	for {
+		c.seam.RLock()
+		target := c.writeTo
+		phase := c.phase
+		if phase == phaseClosed || target == nil {
+			closedErr := c.closedErrLocked()
+			c.seam.RUnlock()
+			return closedErr
+		}
+		c.activity.beginWrite()
+		err := target.Send(data)
 		c.seam.RUnlock()
-		return closedErr
+		if err == nil {
+			// Mark inside the counted span: a poll landing between the unlock and the mark
+			// would otherwise read the pre-write gap.
+			c.activity.mark()
+			c.activity.endWrite()
+			return nil
+		}
+		c.activity.endWrite()
+		if !c.reconnectReactively(target, err, outboundSide) {
+			return err
+		}
 	}
-	c.activity.beginWrite()
-	// Deferred, so the counted span covers the mark below too: a poll landing between the
-	// unlock and the mark would otherwise read the pre-write gap.
-	defer c.activity.endWrite()
-	err := target.Send(data)
-	c.seam.RUnlock()
-
-	if err != nil {
-		return err
-	}
-	c.activity.mark()
-	return nil
 }
 
 // Receive returns the next raw ADB message for the local adb client. It never returns a
@@ -279,15 +285,16 @@ func (c *adbConn) Receive() ([]byte, error) {
 				return nil, err
 			}
 			// A refresh's predecessor may have ended: read the successor, or end on errSwapCut.
-			swapped, swapErr := c.awaitSuccessor(err)
+			swapped, swapErr := c.awaitSuccessor(source, err)
 			if swapErr != nil {
 				return nil, swapErr
 			}
 			if swapped {
 				continue
 			}
-			// An unexpected failure with a session to resume: one best-effort attempt.
-			if c.reconnectReactively(err) {
+			// Unexpected failure, session resumable: hold and resume, or find the outbound pump
+			// already did.
+			if c.reconnectReactively(source, err, inboundSide) {
 				continue
 			}
 			return nil, err
@@ -377,12 +384,12 @@ func (c *adbConn) consumeControlFrame(message []byte) error {
 	}
 }
 
-// awaitSuccessor reports whether reads moved to the successor after readErr ended a websocket a
-// refresh is replacing. It blocks until the refresh outcome is known; commitSwap judges the end.
+// awaitSuccessor reports whether reads moved on after readErr ended source, a websocket a refresh
+// may be replacing. It blocks until the refresh outcome is known; commitSwap judges the end.
 // The RLock waits for refresh to release the fence, so an early reader blocks and does not read
 // the end as a failure: the old websocket's close can overtake the ack on the new one. A cut
 // swap returns errSwapCut.
-func (c *adbConn) awaitSuccessor(readErr error) (swapped bool, cutErr error) {
+func (c *adbConn) awaitSuccessor(source WSConn, readErr error) (swapped bool, cutErr error) {
 	c.seam.RLock()
 	phase := c.phase
 	nextReady := c.nextReady
@@ -398,7 +405,7 @@ func (c *adbConn) awaitSuccessor(readErr error) (swapped bool, cutErr error) {
 
 	select {
 	case <-nextReady:
-		return c.commitSwap(readErr)
+		return c.commitSwap(source, readErr)
 	case <-refreshFailed:
 		// No successor is coming, so this really is the end of the connection.
 		return false, nil
@@ -407,13 +414,20 @@ func (c *adbConn) awaitSuccessor(readErr error) (swapped bool, cutErr error) {
 
 // commitSwap moves reads to the successor after the predecessor ended with readErr, closes the
 // predecessor, and enters phaseSteady, or phaseFreshHandshake for the fresh-session fallback.
-// Reports whether the swap happened; a Close that landed first makes it a no-op.
+// Reports whether reads continue on another socket: the swap happened, or a resume retired
+// source. A Close that landed first makes it a no-op.
 //
 // A reattach's predecessor must end with supersededCloseCode. Any other end may have cut bytes
 // short, so the connection ends with errSwapCut. The client closes the fallback's predecessor
 // itself, so any benign end commits.
-func (c *adbConn) commitSwap(readErr error) (swapped bool, cutErr error) {
+func (c *adbConn) commitSwap(source WSConn, readErr error) (swapped bool, cutErr error) {
 	c.seam.Lock()
+	// The outbound pump's resume retired source while this reader held it: its end is not the
+	// drain's. Reads continue on the socket in service.
+	if c.readFrom != source && c.phase != phaseClosed {
+		c.seam.Unlock()
+		return true, nil
+	}
 	// No drain left, or teardown closed the predecessor: not a cut.
 	if c.phase != phaseDraining || c.next == nil || c.isClosed() {
 		c.seam.Unlock()
@@ -531,7 +545,7 @@ func (c *adbConn) enforceWSDeadline(deadline time.Duration) bool {
 		c.endOnSwapCutLocked(fmt.Errorf("no clean close within %s", drainStallMultiple*deadline))
 		return true
 	}
-	// Re-arm the clock that justified this firing. The reader owns advancing readFrom.
+	// Re-arm the clock that justified this firing. The reactive resume advances readFrom.
 	c.readSince = time.Now()
 	// No uuid left to re-attach to, so the reader cannot recover. Close the phase here or
 	// every later poll re-fires on a dead socket.
@@ -550,7 +564,7 @@ func (c *adbConn) enforceWSDeadline(deadline time.Duration) bool {
 		c.logger.Warn("websocket outlived its refresh cycle; dropping it to force a reconnect",
 			"age", age, "deadline", deadline, "session", c.sessionUUID())
 	}
-	// Close, do not swap: the parked reader owns resuming the session.
+	// Close, do not swap: reconnectReactively resumes the session.
 	c.sockets.forget(stale)
 	return true
 }
