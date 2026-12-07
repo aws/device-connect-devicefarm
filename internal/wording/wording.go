@@ -240,11 +240,21 @@ const (
 	RefusalUnreachableFormat = "cannot connect to Device Farm at %s: %s"
 	// The service answered the connection request with an HTTP error. Verb: the host.
 	RefusalUpgradeRefusedAtHostFormat = "Device Farm at %s rejected the connection request"
+
+	// RefusalUpgradeRefusedWithReasonFormat words a refused upgrade whose JSON answer carried the
+	// service's error code: the message, then the HTTP status and the code.
+	RefusalUpgradeRefusedWithReasonFormat = "Device Farm refused the connection request: %s (HTTP %d, %s)"
+
+	// RefusalUpgradeRefusedStatusFormat words a refused upgrade whose answer carried no readable
+	// JSON, for example a load balancer's own error page: the host and the HTTP status.
+	RefusalUpgradeRefusedStatusFormat = "Device Farm at %s rejected the connection request (HTTP %d)"
 	// The same refusal with no host of its own; adb and the doctor print it. The status is not
 	// known, so the text names the possible causes.
 	RefusalUpgradeRefused = "Device Farm rejected the connection request: the session may have ended, " +
 		"its address may have expired, or the session ARN may belong to another account"
-	RefusalNoDeviceSerial = "the remote adb server lists no device"
+	// The same refusal when the diagnostic read got the status but no readable JSON. Verb: the status.
+	RefusalUpgradeRefusedHintsStatusFormat = RefusalUpgradeRefused + " (HTTP %d)"
+	RefusalNoDeviceSerial                  = "the remote adb server lists no device"
 	// Verb: the scheme of the session's address.
 	RefusalEndpointNotWSSFormat = "only wss endpoints are supported for connections to devices: %q"
 	// A control frame on another wire version. Verbs: its version byte, this program's.

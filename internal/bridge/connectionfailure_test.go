@@ -106,9 +106,10 @@ func TestGivenAFailedSerialFetchWhenItsErrorIsSortedThenTheKindAndTheCauseNameWh
 			return failingFetch{endpoint: probeReplyServer(t), dialer: NewWSDialer(testWait)}
 		}, FailureUnreachable, 0,
 			"cannot connect to Device Farm at <host>: tls: failed to verify certificate: x509: certificate signed by unknown authority", true},
-		{"an HTTP error at the upgrade", answeringTheUpgrade(func(writer http.ResponseWriter, _ *http.Request) {
+		{"an HTTP error at the upgrade with no JSON answer", answeringTheUpgrade(func(writer http.ResponseWriter, _ *http.Request) {
 			writer.WriteHeader(http.StatusForbidden)
-		}, 0), FailureUpgradeRefused, 0, "Device Farm at <host> rejected the connection request", true},
+		}, 0), FailureUpgradeRefused, 0,
+			"Device Farm at <host> rejected the connection request (HTTP 403)", true},
 		{"no answer to the upgrade within the attach's deadline", answeringTheUpgrade(func(_ http.ResponseWriter, request *http.Request) {
 			<-request.Context().Done()
 		}, 100*time.Millisecond), FailureAttachDeadline, 0, "the attach ran out of time before the device answered", true},
@@ -149,6 +150,44 @@ func TestGivenAFailedSerialFetchWhenItsErrorIsSortedThenTheKindAndTheCauseNameWh
 			failed := SortConnectionError(fetchErr, testDeviceARN)
 			assert.Equal(t, ConnectionFailure{Kind: testCase.kind, Cause: wantCause, CloseCode: testCase.closeCode, Host: wantHost},
 				ConnectionFailure{Kind: failed.Kind, Cause: failed.Cause, CloseCode: failed.CloseCode, Host: failed.Host})
+		})
+	}
+}
+
+func TestGivenTheServicesJsonAnswerOnARefusedUpgradeWhenSortedThenTheCodeAndTheCauseCarryIt(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    int
+		body      string
+		errorCode string
+		cause     string
+	}{
+		{"a Device Connect refusal", 400,
+			`{"error":"DeviceConnectNotSupported","message":"Device Connect is not supported on this device"}`,
+			ErrorCodeDeviceConnectNotSupported,
+			"Device Farm refused the connection request: Device Connect is not supported on this device" +
+				" (HTTP 400, DeviceConnectNotSupported)"},
+		{"a stopped session", 400,
+			`{"error":"SessionNotRunning","message":"Device Farm session is not currently running ` +
+				testDeviceARN + `"}`,
+			ErrorCodeSessionNotRunning,
+			"Device Farm refused the connection request: Device Farm session is not currently running " +
+				testDeviceARN + " (HTTP 400, SessionNotRunning)"},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			fetch := answeringTheUpgrade(func(writer http.ResponseWriter, _ *http.Request) {
+				writer.WriteHeader(testCase.status)
+				_, _ = writer.Write([]byte(testCase.body))
+			}, 0)(t)
+
+			_, fetchErr := fetch.dialer.FetchDeviceSerial(context.Background(), fetch.endpoint+presignedQuery)
+
+			require.Error(t, fetchErr)
+			failed := SortConnectionError(fetchErr, testDeviceARN)
+			assert.Equal(t, FailureUpgradeRefused, failed.Kind)
+			assert.Equal(t, testCase.errorCode, failed.ErrorCode)
+			assert.Equal(t, testCase.cause, failed.Cause)
 		})
 	}
 }

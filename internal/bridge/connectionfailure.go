@@ -52,6 +52,17 @@ const (
 	defaultWSSPort = "443"
 )
 
+// Error codes of the service's upgrade error contract: a refused upgrade answers before the 101
+// with a status and {"error":"<code>","message":"<text>"}. The service never renames a code.
+const (
+	// ErrorCodeDeviceConnectNotSupported: the session's host, device or billing method does not
+	// support Device Connect. The remedy is a supported session, never a retry.
+	ErrorCodeDeviceConnectNotSupported = "DeviceConnectNotSupported"
+	// ErrorCodeSessionNotRunning: the remote access session is not RUNNING. The remedy is a new
+	// session.
+	ErrorCodeSessionNotRunning = "SessionNotRunning"
+)
+
 // ConnectionFailure is a failed connection to a device, sorted for the person who reads it.
 type ConnectionFailure struct {
 	Kind FailureKind
@@ -59,6 +70,9 @@ type ConnectionFailure struct {
 	Cause string
 	// CloseCode is the close code that FailureServiceRefused and FailureServiceClosed name. Else zero.
 	CloseCode int
+	// ErrorCode is the service's error code on a FailureUpgradeRefused whose JSON answer carried
+	// one (see the ErrorCode* constants). Else empty.
+	ErrorCode string
 	// Host is the host of a failed dial, with the port when the session's address names one:
 	// FailureUnreachable, FailureUpgradeRefused, and FailureAttachDeadline in the dial. Else empty.
 	Host string
@@ -105,7 +119,15 @@ func SortConnectionError(err error, sessionARN string) ConnectionFailure {
 	case errors.As(err, &dialErr):
 		systemText := dialErr.cause.Error()
 		failed := ConnectionFailure{Host: dialErr.host, detail: systemText}
+		var refused *upgradeRefusal
 		switch {
+		case errors.As(dialErr.cause, &refused):
+			failed.Kind, failed.ErrorCode = FailureUpgradeRefused, refused.code
+			if refused.code == "" {
+				failed.Cause = fmt.Sprintf(wording.RefusalUpgradeRefusedStatusFormat, dialErr.host, refused.status)
+			} else {
+				failed.Cause = refused.Error()
+			}
 		case errors.Is(dialErr.cause, ErrUpgradeRefused):
 			failed.Kind, failed.Cause = FailureUpgradeRefused, fmt.Sprintf(wording.RefusalUpgradeRefusedAtHostFormat, dialErr.host)
 		// The bare deadline has no system text: time ran out in the TLS handshake or the upgrade.

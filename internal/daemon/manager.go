@@ -780,6 +780,12 @@ func (manager *DaemonManager) connectionFix(failed bridge.ConnectionFailure, ses
 	case bridge.FailureOtherProtocol:
 		return fmt.Sprintf(wording.FixInstallLatestFormat, manager.quotedRestart(sessionARN))
 	}
+	switch failed.ErrorCode {
+	case bridge.ErrorCodeDeviceConnectNotSupported:
+		return wording.FixSupportedSession
+	case bridge.ErrorCodeSessionNotRunning:
+		return wording.FixNewSession
+	}
 	if failed.CloseCode == sessionNotServedCloseCode {
 		return wording.FixSupportedSession
 	}

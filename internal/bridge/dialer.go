@@ -5,14 +5,19 @@ package bridge
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -320,6 +325,82 @@ func withoutEndpoint(err error) error {
 // possible causes instead.
 var ErrUpgradeRefused = errors.New(wording.RefusalUpgradeRefused)
 
+// maxRefusalBodyBytes caps the diagnostic read of a refused upgrade's answer.
+const maxRefusalBodyBytes = 2048
+
+// upgradeRefusal is the service's answer to a refused upgrade: the HTTP status, and the error
+// code and message of its JSON body when it carries the service's {"error","message"} shape.
+// code stays empty when the body is something else, for example a load balancer's own error page.
+type upgradeRefusal struct {
+	status  int
+	code    string
+	message string
+}
+
+// Error is what adb's FAIL reason and the detach reason print, so it is the customer's text:
+// the service's message with the status and the code, or the possible causes with the status.
+func (refused *upgradeRefusal) Error() string {
+	if refused.code == "" {
+		return fmt.Sprintf(wording.RefusalUpgradeRefusedHintsStatusFormat, refused.status)
+	}
+	return fmt.Sprintf(wording.RefusalUpgradeRefusedWithReasonFormat,
+		printableReason(refused.message), refused.status, printableReason(refused.code))
+}
+
+// Unwrap keeps every ErrUpgradeRefused check working: a read refusal is still a refused upgrade.
+func (refused *upgradeRefusal) Unwrap() error {
+	return ErrUpgradeRefused
+}
+
+// readRefusal re-sends a refused upgrade once as a plain HTTPS request and reads the answer the
+// websocket library discards: the status, and the error code and message of the service's JSON
+// body. A refusal is deterministic, so one more request is safe. Any failure here, or a 101,
+// returns nil and the caller keeps the plain ErrUpgradeRefused. No error or log from here may
+// name the endpoint: the presigned query is a credential.
+func (d *WSDialer) readRefusal(ctx context.Context, routed string) *upgradeRefusal {
+	request, err := http.NewRequestWithContext(
+		ctx, http.MethodGet, "https://"+strings.TrimPrefix(routed, "wss://"), nil)
+	if err != nil {
+		return nil
+	}
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil
+	}
+	request.Header.Set("Upgrade", "websocket")
+	request.Header.Set("Connection", "Upgrade")
+	request.Header.Set("Sec-WebSocket-Version", "13")
+	request.Header.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString(nonce))
+	client := &http.Client{
+		// One request only: keep-alive would park the connection in the idle pool for good.
+		Transport: &http.Transport{
+			DialContext:       (&net.Dialer{KeepAlive: tcpKeepAliveInterval}).DialContext,
+			TLSClientConfig:   &tls.Config{RootCAs: d.trustRoots},
+			DisableKeepAlives: true,
+		},
+		// A redirect would carry the presigned query to another host: read the answer instead.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(response.Body, maxRefusalBodyBytes))
+	refused := &upgradeRefusal{status: response.StatusCode}
+	var payload struct {
+		Code    string `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &payload) == nil {
+		refused.code, refused.message = payload.Code, payload.Message
+	}
+	return refused
+}
+
 // dialError is a dial that failed after the endpoint checks. cause is scrubbed of the endpoint.
 type dialError struct {
 	host  string
@@ -361,8 +442,12 @@ func (d *WSDialer) Dial(ctx context.Context, endpoint string, route Route) (WSCo
 	if err != nil {
 		cause := withoutEndpoint(err)
 		if errors.Is(cause, websocket.ErrBadStatus) {
-			// "bad status" reaches no user; the sentinel names the causes instead.
-			cause = ErrUpgradeRefused
+			// The library drops the status and the body; one diagnostic request reads them.
+			if refused := d.readRefusal(dialCtx, routed); refused != nil {
+				cause = refused
+			} else {
+				cause = ErrUpgradeRefused
+			}
 		}
 		return nil, &dialError{host: cfg.Location.Host, route: route, cause: cause}
 	}

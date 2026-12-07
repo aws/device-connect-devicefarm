@@ -517,6 +517,31 @@ func TestGivenTheServerAnswersTheUpgradeWithAnHttpErrorWhenDialedThenTheErrorIsU
 	assert.NotContains(t, err.Error(), testsupport.SignatureMarker)
 }
 
+func TestGivenAProbeThatCannotRunWhenARefusalIsReadThenItIsNil(t *testing.T) {
+	dialer := NewWSDialer(200 * time.Millisecond)
+
+	assert.Nil(t, dialer.readRefusal(context.Background(), "wss://\x7f"), "an unbuildable request")
+	assert.Nil(t, dialer.readRefusal(context.Background(), "wss://127.0.0.1:1"), "a connect that fails")
+}
+
+func TestGivenTheProbeGetsA101WhenARefusalIsReadThenItIsNil(t *testing.T) {
+	// The refusal is gone: the server accepts now. The read reports nothing rather than a refusal.
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		connection, _, err := http.NewResponseController(writer).Hijack()
+		require.NoError(t, err)
+		_, _ = connection.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"))
+		_ = connection.Close()
+	}))
+	t.Cleanup(server.Close)
+	trust := x509.NewCertPool()
+	trust.AddCert(server.Certificate())
+
+	refusal := NewWSDialer(time.Second).TrustRoots(trust).
+		readRefusal(context.Background(), "wss://"+server.Listener.Addr().String())
+
+	assert.Nil(t, refusal)
+}
+
 func TestGivenAnUnreachableServerWhenDialedThenTheErrorIsNotUpgradeRefused(t *testing.T) {
 	_, err := newTestDialer(200*time.Millisecond).
 		Dial(context.Background(), testsupport.PresignedUnreachableEndpoint, RouteAdb)
