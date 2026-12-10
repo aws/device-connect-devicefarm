@@ -323,7 +323,8 @@ const (
 	DetachNewSessionFix      = "start " + FixNewSessionClause
 	DetachSessionGoneFormat  = "remote access session %s no longer exists; " + DetachNewSessionFix
 	DetachSessionEndedFormat = "remote access session %s %s; " + DetachNewSessionFix
-	// The websocket relay's session-stopping close: the cause of a refused add. DetachSessionEndedFormat is its detach reason.
+	// A stopping session that still reads RUNNING: the cause of a refused add.
+	// DetachSessionEndedFormat is its detach reason.
 	DetachSessionStoppingFormat = "remote access session %s " + DetachStoppingClause
 	// Verbs: the session ARN, the restart then the add as the fixes quote them.
 	DetachCredentialsExpiredFormat = "the AWS credentials the bridge started with have expired, so it can no longer read remote access " +

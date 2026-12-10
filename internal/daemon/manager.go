@@ -800,8 +800,8 @@ func (manager *DaemonManager) serialFetchFailure(err error, sessionARN string) e
 	return failure.WithFix(errors.New(failed.Cause), manager.connectionFix(failed, sessionARN))
 }
 
-// sessionStoppingReason is the detach reason for the relay's session-stopping close, which needs
-// no lookup: the words of a session that a lookup finds stopping.
+// sessionStoppingReason is the detach reason for a stopping session that still reads RUNNING.
+// It needs no lookup. Its words are those of a session that a lookup finds stopping.
 func sessionStoppingReason(sessionARN string) string {
 	return fmt.Sprintf(wording.DetachSessionEndedFormat, sessionARN, wording.DetachStoppingClause)
 }

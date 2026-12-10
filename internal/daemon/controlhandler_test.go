@@ -207,6 +207,21 @@ func (s *controlHandlerSuite) TestSerialFetchMeetsTheSessionStoppingCloseAddFail
 	s.False(present, "nothing must be attached when the session is stopping")
 }
 
+func (s *controlHandlerSuite) TestSerialFetchIsRefusedAsDeviceHostStoppingAddFailsWithTheStoppingCauseAndItsFixApart() {
+	// The session still reads RUNNING, so the lookup resolves; the service refuses the fetch's upgrade.
+	refusing := testsupport.NewRefusingWSS(s.T(), http.StatusBadRequest, bridge.ErrorCodeDeviceHostStopping,
+		"some words from the service")
+	s.client.set(refusing.URL, nil)
+
+	resp := s.handler(addReq(testSessionArnOne))
+
+	s.False(resp.OK)
+	s.Equal("remote access session "+testSessionArnOne+" is stopping", resp.Error, "the cause is not the service's text")
+	s.Equal([]string{fixNewSession}, resp.Fixes, "the fix of an ended session")
+	_, present := s.device.Current()
+	s.False(present, "nothing must be attached when the session is stopping")
+}
+
 func (s *controlHandlerSuite) TestSerialFetchMeetsTheSessionStoppingCloseUnderAReturnedArnTheCauseNamesTheReturnedArn() {
 	s.client.returnArnFor(testSessionArnOne, testSessionArnTwo)
 	s.client.returnArnFor(testSessionArnTwo, testSessionArnTwo)
@@ -596,7 +611,7 @@ func TestGivenEachKindOfFailedConnectionWhenItsFixIsPickedThenItIsTheFixOfItsCla
 			"Check that this machine can reach device.example on TCP port 8443" + fixReachTail},
 		{"another wire protocol", bridge.ConnectionFailure{Kind: bridge.FailureOtherProtocol},
 			"Install the latest devicefarm-connect, then run " + fixRestartThenAdd + "."},
-		{"the session-stopping close", bridge.ConnectionFailure{Kind: bridge.FailureSessionStopping}, fixNewSession},
+		{"a stopping session", bridge.ConnectionFailure{Kind: bridge.FailureSessionStopping}, fixNewSession},
 	}
 	// The next try may work: the refused session, the drop, the timers and a failure no kind names.
 	for _, kind := range []bridge.FailureKind{bridge.FailureSessionRefused, bridge.FailureDropped, bridge.FailureReplyTimeout,

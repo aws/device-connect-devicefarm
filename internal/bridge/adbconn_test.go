@@ -807,6 +807,21 @@ func TestGivenCloseDuringTheFreshSessionDialWhenTheDialFailsThenConnectionIsLeft
 	})
 }
 
+func TestGivenADetachedDeviceWhenFreshSessionFallbackRunsThenNothingIsDialedAndTheRefreshFails(t *testing.T) {
+	// The endpoint miss before the fallback's dial. Driven directly, as the closed-connection sibling is.
+	mock := testsupport.NewSessionEchoWSS(t)
+	conn := newTestAdbConn(t, mock.URL, fastPolicy())
+	handshake(t, conn)
+	conn.device.Clear()
+
+	conn.seam.Lock()
+	_, nextReady, refreshFailed := conn.startRefreshLocked()
+	err := conn.restartAsNewSessionLocked(context.Background(), nextReady, refreshFailed)
+
+	require.ErrorIs(t, err, errAdbConnClosed, "a device that is gone leaves nothing to attach to")
+	assert.Equal(t, 1, mock.ConnectionsAccepted(), "only the first socket: the fallback dials nothing")
+}
+
 func TestGivenOpenConnectionWhenFreshSessionDialFailsThenPredecessorStaysInService(t *testing.T) {
 	// A failed fresh-session dial is a refresh failure, not a teardown. Driven directly, as
 	// the closed-connection sibling is.

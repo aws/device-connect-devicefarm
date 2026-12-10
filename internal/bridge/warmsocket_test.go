@@ -67,6 +67,18 @@ func newKeeper(device *ActiveDevice, dialer *WSDialer, rotation time.Duration) *
 		&featureConfig{dialer: dialer, policy: warmPolicy(rotation), logger: noopLogger()}, testDeviceARN)
 }
 
+func TestGivenADetachedDeviceWhenTheKeeperParksThenNothingIsDialed(t *testing.T) {
+	mock := testsupport.NewSessionEchoWSS(t)
+	device := newTestDevice(t, testDeviceARN, mock.URL)
+	keeper := newKeeper(device, newTestDialer(testWait), time.Hour)
+	device.Clear()
+
+	err := keeper.parkOne(context.Background(), time.Hour)
+
+	require.NoError(t, err, "a device that is gone is no failed park")
+	assert.Zero(t, mock.ConnectionsAccepted())
+}
+
 // startKeeper runs a keeper outside an attachment, so a test can set its retry delay.
 func startKeeper(t *testing.T, endpoint string, rotation, retryDelay time.Duration) (*ActiveDevice,
 	*warmSocketKeeper) {

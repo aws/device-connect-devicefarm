@@ -41,7 +41,7 @@ const (
 	FailureNotWSS
 	// FailureOtherProtocol: the service's control frames are on another wire version.
 	FailureOtherProtocol
-	// FailureSessionStopping: the relay's session-stopping close.
+	// FailureSessionStopping: the service says the session is stopping (IsSessionStopping).
 	FailureSessionStopping
 )
 
@@ -61,6 +61,9 @@ const (
 	// ErrorCodeSessionNotRunning: the remote access session is not RUNNING. The remedy is a new
 	// session.
 	ErrorCodeSessionNotRunning = "SessionNotRunning"
+	// ErrorCodeDeviceHostStopping: the service is stopping the session, which still reads RUNNING.
+	// The remedy is a new session, never a redial. See IsSessionStopping.
+	ErrorCodeDeviceHostStopping = "DeviceHostStopping"
 )
 
 // ConnectionFailure is a failed connection to a device, sorted for the person who reads it.
@@ -110,9 +113,12 @@ func SortConnectionError(err error, sessionARN string) ConnectionFailure {
 		replyErr   *hostReplyError
 	)
 	switch {
+	// First: a stopping session is a refused upgrade or a close frame, and each matches a case below.
+	case IsSessionStopping(err):
+		return plainFailure(FailureSessionStopping, defaultStoppingReason(sessionARN))
 	// Before the dropped connection: a close frame matches io.EOF too.
 	case errors.As(err, &closed):
-		return sortClose(closed, sessionARN)
+		return sortClose(closed)
 	case errors.As(err, &refusal):
 		return ConnectionFailure{Kind: FailureSessionRefused, detail: refusal.reason,
 			Cause: fmt.Sprintf(wording.RefusalSessionRefusedFormat, refusal.reason)}
@@ -155,12 +161,10 @@ func SortConnectionError(err error, sessionARN string) ConnectionFailure {
 }
 
 // sortClose sorts the service's close frame by its code and reason.
-func sortClose(closed *wsCloseError, sessionARN string) ConnectionFailure {
+func sortClose(closed *wsCloseError) ConnectionFailure {
 	reason := printableReason(closed.reason)
 	var failed ConnectionFailure
 	switch {
-	case closed.code == sessionStoppingCloseCode:
-		return plainFailure(FailureSessionStopping, defaultStoppingReason(sessionARN))
 	case reason == "":
 		failed = plainFailure(FailureServiceClosed, fmt.Sprintf(wording.RefusalServiceClosedNoReasonFormat, closed.code))
 	case closed.code == catchAllCloseCode:

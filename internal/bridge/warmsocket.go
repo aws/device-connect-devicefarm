@@ -208,7 +208,7 @@ func (keeper *warmSocketKeeper) parkOne(ctx context.Context, maxAge time.Duratio
 	dialedAt := time.Now()
 	ws, err := keeper.cfg.dialer.Dial(ctx, endpoint, RouteAdb)
 	if err != nil {
-		keeper.land(nil)
+		keeper.failPark(err)
 		return &dialFailure{cause: err}
 	}
 	recorder := &answerRecorder{WSConn: ws}
@@ -221,9 +221,7 @@ func (keeper *warmSocketKeeper) parkOne(ctx context.Context, maxAge time.Duratio
 	}
 	if err != nil {
 		ws.Close()
-		// Detach before the waiter wakes: its context ends, so it dials nothing.
-		keeper.device.detachIfSessionStopping(keeper.arn, err)
-		keeper.land(nil)
+		keeper.failPark(err)
 		if !recorder.answered.Load() {
 			return fmt.Errorf("%w: %w", errPreSelectUnanswered, err)
 		}
@@ -232,6 +230,13 @@ func (keeper *warmSocketKeeper) parkOne(ctx context.Context, maxAge time.Duratio
 	keeper.cfg.logger.Debug("parked a pre-selected adb websocket", "device", keeper.arn, "session", sessionUUID)
 	keeper.land(parkSocket(ws, sessionUUID, dialedAt, maxAge))
 	return nil
+}
+
+// failPark lands no socket after a failed dial or pre-select. A stopping session detaches the
+// device before the waiter wakes: its context ends, so it dials nothing.
+func (keeper *warmSocketKeeper) failPark(err error) {
+	keeper.device.detachIfSessionStopping(keeper.arn, err)
+	keeper.land(nil)
 }
 
 // land ends the refill in flight: socket goes to the waiting taker, else to the slot. Nil, a

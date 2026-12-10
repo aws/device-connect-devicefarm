@@ -151,7 +151,7 @@ func (supervisor *notifierSupervisor) run(ctx context.Context) {
 	delay := supervisor.cfg.params.NotifierBackoffInitial
 	for ctx.Err() == nil {
 		served, err := supervisor.serveOne(ctx)
-		// A stopping close detaches the device; the supervisor redials nothing.
+		// A stopping session detaches the device; the supervisor redials nothing.
 		_, stopping := supervisor.device.detachIfSessionStopping(supervisor.arn, err)
 		if stopping || ctx.Err() != nil {
 			return

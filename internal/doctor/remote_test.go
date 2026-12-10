@@ -538,6 +538,22 @@ func TestGivenNoProxyWhenARelayDialFailsThenTheHintNamesTheHostAndPortToAllowAnd
 	}
 }
 
+func TestGivenARelayThatRefusesTheUpgradeAsStoppingWhenProbedThenTheHintIsThatOfAnEndedSession(t *testing.T) {
+	noProxy(t)
+	for _, id := range []string{checkRelaySession, checkReverse} {
+		t.Run(id, func(t *testing.T) {
+			refusing := testsupport.NewRefusingWSS(t, http.StatusBadRequest, bridge.ErrorCodeDeviceHostStopping,
+				"some words from the service")
+			inputs, state := relayInputs(refusing.URL, bridge.NewWSDialer(time.Second).TrustRoots(testsupport.TestRoots()))
+
+			result := runRemote(t, inputs, state, id)
+
+			assert.Equal(t, Fail, result.Status)
+			assert.Equal(t, sessionEndedHint(inputs), result.Hint, "no network change and no rerun helps")
+		})
+	}
+}
+
 func TestGivenAProxyWhenARelayProbeFailsThenEitherHintEndsWithTheProxyNote(t *testing.T) {
 	sessions, _, trusting := relayMock(t, answeringAdb("FAIL000edevice offline"))
 	t.Setenv("https_proxy", "http://proxy.example:3128")

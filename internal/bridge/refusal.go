@@ -108,7 +108,7 @@ func openSession(ctx context.Context, device *ActiveDevice, arn string, gate *re
 		if err == nil {
 			return conn, "", nil
 		}
-		// The detach cancels ctx, so check the stopping close before any ctx check.
+		// The detach cancels ctx, so check for a stopping session before any ctx check.
 		if reason, stopping := device.detachIfSessionStopping(arn, err); stopping {
 			return nil, reason, err
 		}

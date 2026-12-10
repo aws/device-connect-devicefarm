@@ -542,6 +542,31 @@ func TestGivenTheProbeGetsA101WhenARefusalIsReadThenItIsNil(t *testing.T) {
 	assert.Nil(t, refusal)
 }
 
+func TestGivenARefusedUpgradeWhoseAnswerCannotBeReadWhenDialedThenItIsThePlainRefusalAndNoStoppingSession(t *testing.T) {
+	// The upgrade is refused; the request that reads the answer then gets a 101, so no code is known.
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		connection, _, err := http.NewResponseController(writer).Hijack()
+		require.NoError(t, err)
+		_, _ = connection.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"))
+		_ = connection.Close()
+	}))
+	t.Cleanup(server.Close)
+	trust := x509.NewCertPool()
+	trust.AddCert(server.Certificate())
+
+	_, err := NewWSDialer(time.Second).TrustRoots(trust).
+		Dial(context.Background(), "wss://"+server.Listener.Addr().String(), RouteAdb)
+
+	require.ErrorIs(t, err, ErrUpgradeRefused)
+	assert.False(t, IsSessionStopping(err), "a refusal with no code read is no stopping session")
+	assert.EqualValues(t, 2, requests.Load(), "the upgrade, then one read of its answer")
+}
+
 func TestGivenAnUnreachableServerWhenDialedThenTheErrorIsNotUpgradeRefused(t *testing.T) {
 	_, err := newTestDialer(200*time.Millisecond).
 		Dial(context.Background(), testsupport.PresignedUnreachableEndpoint, RouteAdb)

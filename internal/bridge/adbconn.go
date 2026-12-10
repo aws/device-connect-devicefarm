@@ -26,8 +26,14 @@ const (
 	sessionStoppingCloseCode = 4001
 )
 
-// IsSessionStopping reports whether err is the relay's session-stopping close.
+// IsSessionStopping reports whether err says the session is stopping while it still reads
+// RUNNING: the service's ErrorCodeDeviceHostStopping answer to an upgrade, or a close with
+// sessionStoppingCloseCode.
 func IsSessionStopping(err error) bool {
+	var refused *upgradeRefusal
+	if errors.As(err, &refused) && refused.code == ErrorCodeDeviceHostStopping {
+		return true
+	}
 	return isCloseWithCode(err, sessionStoppingCloseCode)
 }
 

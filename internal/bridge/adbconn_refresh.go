@@ -89,7 +89,7 @@ func (c *adbConn) refresh(ctx context.Context, gate func() bool) error {
 		if c.unwindIfClosedLocked(successor, refreshFailed) {
 			return err
 		}
-		// The relay's stopping close detached the device: nothing to fall back to or drop.
+		// A stopping session detached the device: nothing to fall back to or drop.
 		if IsSessionStopping(err) {
 			c.failRefreshLocked(refreshFailed)
 			return err
@@ -343,6 +343,8 @@ func (c *adbConn) restartAsNewSessionLocked(ctx context.Context, nextReady, refr
 	openedAt := time.Now()
 	successor, err := c.dialer.Dial(ctx, endpoint, c.route)
 	if err != nil {
+		// A stopping session detaches the device, so the next cycle dials nothing.
+		c.device.detachIfSessionStopping(c.arn, err)
 		// Teardown first. Nothing to discard: the dial is what failed.
 		if c.unwindIfClosedLocked(nil, refreshFailed) {
 			return errAdbConnClosed
@@ -469,7 +471,7 @@ func (c *adbConn) reconnectReactively(failed WSConn, cause error, side pumpSide)
 		if c.unwindIfClosedLocked(successor, refreshFailed) {
 			return false
 		}
-		// A stopping close or an endpoint miss means the device detached; its detach says why.
+		// A stopping session or an endpoint miss means the device detached; its detach says why.
 		if !IsSessionStopping(err) && !errors.Is(err, errAdbConnClosed) {
 			c.logger.Warn("could not resume the adb session", "session", sessionUUID,
 				"attempts", attempts, "after", time.Since(started).Round(time.Second), "error", err)

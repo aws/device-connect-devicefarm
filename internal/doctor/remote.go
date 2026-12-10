@@ -300,13 +300,18 @@ func withProbeBudget(ctx context.Context) (context.Context, context.CancelFunc) 
 	return context.WithDeadline(ctx, deadline.Add(-probeMargin))
 }
 
-// relayHint is the hint for a failed relay probe; the summary names the failure. For a failed
+// relayHint is the hint for a failed relay probe; the summary names the failure. For a stopping
+// session it is the hint of an ended one: no network change and no rerun helps. For a failed
 // dial it names the host and the port to allow on the network. For any other failure it says to
 // rerun once. With a proxy set, it adds that the websocket connection ignores it.
 func relayHint(inputs Inputs, probeErr error) string {
+	failed := bridge.SortConnectionError(probeErr, inputs.SessionARN)
+	if failed.Kind == bridge.FailureSessionStopping {
+		return sessionEndedHint(inputs)
+	}
 	rerun := doctorRerun(inputs)
 	hint := fmt.Sprintf(wording.DoctorHintAdbConnectionFailedFormat, rerun)
-	if host, port := bridge.SortConnectionError(probeErr, inputs.SessionARN).DialedHostPort(); host != "" {
+	if host, port := failed.DialedHostPort(); host != "" {
 		hint = fmt.Sprintf(wording.DoctorHintWebSocketFailedFormat, safeValue(host), port, rerun)
 	}
 	if os.Getenv("HTTPS_PROXY") != "" || os.Getenv("https_proxy") != "" {

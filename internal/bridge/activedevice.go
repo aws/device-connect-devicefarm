@@ -66,7 +66,7 @@ type ActiveDevice struct {
 	// WithRefusalHandler. Set once at construction. Nil: no lookup.
 	refusalHandler RefusalHandler
 
-	// stoppingReason builds the detach reason for the relay's session-stopping close; see
+	// stoppingReason builds the detach reason for a stopping session (IsSessionStopping); see
 	// WithSessionStoppingReason. Set once at construction.
 	stoppingReason func(sessionARN string) string
 
@@ -194,8 +194,8 @@ func WithRefusalHandler(handler RefusalHandler) ActiveDeviceOption {
 	return func(device *ActiveDevice) { device.refusalHandler = handler }
 }
 
-// WithSessionStoppingReason sets the detach reason for the relay's session-stopping close. This package
-// cannot name the binary, so the daemon passes the text with its recovery command.
+// WithSessionStoppingReason sets the detach reason for a stopping session (IsSessionStopping).
+// This package cannot name the binary, so the daemon passes the text with its recovery command.
 func WithSessionStoppingReason(reason func(sessionARN string) string) ActiveDeviceOption {
 	return func(device *ActiveDevice) { device.stoppingReason = reason }
 }
@@ -398,11 +398,11 @@ func (a *ActiveDevice) ClearMatching(arn, reason string) (DeviceInfo, bool) {
 	return a.clearLocked()
 }
 
-// detachIfSessionStopping detaches arn's device when err is the relay's session-stopping close
+// detachIfSessionStopping detaches arn's device when err says the session is stopping
 // (IsSessionStopping). The session still reads RUNNING then, so there is no lookup and no redial.
-// stopping is true even when another call removed the device first, so every site that read the
-// close stops; reason is the detach text for its client. The call that removed the device logs
-// the one Warn.
+// stopping is true even when another call removed the device first, so every site that met a
+// stopping session stops. reason is the detach text for that site's client. The call that
+// removed the device logs the one Warn.
 func (device *ActiveDevice) detachIfSessionStopping(arn string, err error) (reason string, stopping bool) {
 	if !IsSessionStopping(err) {
 		return "", false

@@ -87,6 +87,10 @@ func TestGivenAFailedSerialFetchWhenItsErrorIsSortedThenTheKindAndTheCauseNameWh
 			"Device Farm closed the connection to the device (close code 1008)", false},
 		{"the session-stopping close", closing(sessionStoppingCloseCode, "remote access session is stopping"),
 			FailureSessionStopping, 0, "remote access session " + testDeviceARN + " is stopping", false},
+		{"the service's stopping answer to the upgrade", answeringTheUpgrade(func(writer http.ResponseWriter, _ *http.Request) {
+			writer.WriteHeader(http.StatusBadRequest)
+			_, _ = writer.Write([]byte(`{"error":"` + ErrorCodeDeviceHostStopping + `","message":"some words from the service"}`))
+		}, 0), FailureSessionStopping, 0, "remote access session " + testDeviceARN + " is stopping", false},
 		{"an ERROR control frame", func(t *testing.T) failingFetch {
 			return failingFetch{endpoint: testsupport.NewSessionMockWSS(t, testsupport.SessionMockConfig{RefuseNewSessions: -1}).URL}
 		}, FailureSessionRefused, 0, "Device Farm refused the connection to the device: " + testsupport.NewSessionRefusalReason, false},
