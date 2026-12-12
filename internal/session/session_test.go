@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aws/device-connect-devicefarm/internal/testsupport"
+	"github.com/aws/device-connect-devicefarm/internal/version"
 )
 
 // closedEndpoint returns the URL of a local port that has been bound and released,
@@ -61,13 +63,16 @@ func withoutRetryWaits() func(*devicefarm.Options) {
 }
 
 // throttlingAPI is a fake remote access API on a local port. It answers ThrottlingException
-// (HTTP 400) to the first throttles requests, then a RUNNING session, and counts the requests.
+// (HTTP 400) to the first throttles requests, then a RUNNING session. It counts the requests
+// and keeps the last User-Agent.
 type throttlingAPI struct {
 	throttles int
 	requests  atomic.Int32
+	userAgent atomic.Value
 }
 
-func (api *throttlingAPI) ServeHTTP(response http.ResponseWriter, _ *http.Request) {
+func (api *throttlingAPI) ServeHTTP(response http.ResponseWriter, request *http.Request) {
+	api.userAgent.Store(request.UserAgent())
 	served := int(api.requests.Add(1))
 	response.Header().Set("Content-Type", "application/x-amz-json-1.1")
 	if served <= api.throttles {
@@ -383,6 +388,18 @@ func TestGivenPinnedEnvWhenClientBuiltThenRegionAndRetryConfigured(t *testing.T)
 	assert.Equal(t, aws.RetryModeAdaptive, options.RetryMode)
 	assert.Equal(t, maxRetryAttempts, options.RetryMaxAttempts)
 	assert.Same(t, slog.Default(), awsClient.logger, "a nil logger must default to the process logger")
+}
+
+func TestGivenTheProductionClientWhenASessionIsFetchedThenTheRequestNamesTheProgramAndItsVersionBesideTheSDK(t *testing.T) {
+	// The product token tells this program's calls, by version, from other SDK callers.
+	client, api := newThrottlingClient(t, 0)
+
+	_, err := client.GetSession(context.Background(), testSessionARN)
+
+	require.NoError(t, err)
+	userAgent, _ := api.userAgent.Load().(string)
+	assert.Contains(t, strings.Fields(userAgent), "devicefarm-connect/"+version.String())
+	assert.Contains(t, userAgent, "aws-sdk-go-v2/", "the SDK's own tokens must stay")
 }
 
 // realGetter builds the production client and returns its Device Farm client.

@@ -18,6 +18,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	"github.com/aws/device-connect-devicefarm/internal/testsupport"
+	"github.com/aws/device-connect-devicefarm/internal/version"
 )
 
 // newTestDialer is NewWSDialer trusting the test CA behind every testsupport mock.
@@ -565,6 +568,30 @@ func TestGivenARefusedUpgradeWhoseAnswerCannotBeReadWhenDialedThenItIsThePlainRe
 	require.ErrorIs(t, err, ErrUpgradeRefused)
 	assert.False(t, IsSessionStopping(err), "a refusal with no code read is no stopping session")
 	assert.EqualValues(t, 2, requests.Load(), "the upgrade, then one read of its answer")
+}
+
+func TestGivenARefusedUpgradeWhenDialedThenTheUpgradeAndTheReadOfItsAnswerNameTheProgramItsVersionAndThePlatform(t *testing.T) {
+	// The User-Agent names the release to the server. The websocket library sends none by itself.
+	var mutex sync.Mutex
+	var userAgents []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		mutex.Lock()
+		userAgents = append(userAgents, request.UserAgent())
+		mutex.Unlock()
+		writer.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	trust := x509.NewCertPool()
+	trust.AddCert(server.Certificate())
+
+	_, err := NewWSDialer(time.Second).TrustRoots(trust).
+		Dial(context.Background(), "wss://"+server.Listener.Addr().String(), RouteAdb)
+
+	require.ErrorIs(t, err, ErrUpgradeRefused)
+	want := fmt.Sprintf("devicefarm-connect/%s (%s; %s)", version.String(), runtime.GOOS, runtime.GOARCH)
+	mutex.Lock()
+	defer mutex.Unlock()
+	assert.Equal(t, []string{want, want}, userAgents, "the upgrade, then the read of its answer")
 }
 
 func TestGivenAnUnreachableServerWhenDialedThenTheErrorIsNotUpgradeRefused(t *testing.T) {

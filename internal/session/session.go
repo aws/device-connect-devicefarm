@@ -33,12 +33,15 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/devicefarm"
 	"github.com/aws/aws-sdk-go-v2/service/devicefarm/types"
 	"github.com/aws/smithy-go/logging"
+	"github.com/aws/smithy-go/middleware"
 
+	"github.com/aws/device-connect-devicefarm/internal/version"
 	"github.com/aws/device-connect-devicefarm/internal/wording"
 )
 
@@ -285,6 +288,7 @@ func capRetryBackoff(options *devicefarm.Options) {
 // loadConfig is the AWS config the Device Farm client and ResolveCredentials share.
 // The SDK's default logger writes its own warnings straight to stderr, past slog;
 // every client built from this config, credential providers included, drops them.
+// Each also adds the program's name and version to the SDK's User-Agent.
 func loadConfig(ctx context.Context) (aws.Config, error) {
 	cfg, err := config.LoadDefaultConfig(
 		ctx,
@@ -292,6 +296,9 @@ func loadConfig(ctx context.Context) (aws.Config, error) {
 		config.WithRetryMode(aws.RetryModeAdaptive),
 		config.WithRetryMaxAttempts(maxRetryAttempts),
 		config.WithLogger(logging.Nop{}),
+		config.WithAPIOptions([]func(*middleware.Stack) error{
+			awsmiddleware.AddUserAgentKeyValue(wording.BinaryName, version.String()),
+		}),
 	)
 	if err != nil {
 		return aws.Config{}, fmt.Errorf(wording.SessionLoadConfigFormat, err)

@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,12 +25,17 @@ import (
 
 	"golang.org/x/net/websocket"
 
+	"github.com/aws/device-connect-devicefarm/internal/version"
 	"github.com/aws/device-connect-devicefarm/internal/wording"
 )
 
 // wsOrigin satisfies x/net's requirement for a syntactically valid Origin
 // (DialContext rejects a nil one). The remote endpoint does not act on it.
 const wsOrigin = "http://localhost/"
+
+// userAgent goes on every request to the endpoint. The websocket library sends none of its own.
+// Keep "name/version" first: readers of the header parse the version there.
+var userAgent = fmt.Sprintf("%s/%s (%s; %s)", wording.BinaryName, version.String(), runtime.GOOS, runtime.GOARCH)
 
 // Route is the server-side route a dial asks for, carried as the endpoint's "path"
 // query parameter. The resolved endpoint is path-less (see session.GetSession),
@@ -367,6 +373,7 @@ func (d *WSDialer) readRefusal(ctx context.Context, routed string) *upgradeRefus
 	if _, err := rand.Read(nonce); err != nil {
 		return nil
 	}
+	request.Header.Set("User-Agent", userAgent)
 	request.Header.Set("Upgrade", "websocket")
 	request.Header.Set("Connection", "Upgrade")
 	request.Header.Set("Sec-WebSocket-Version", "13")
@@ -426,6 +433,8 @@ func (d *WSDialer) Dial(ctx context.Context, endpoint string, route Route) (WSCo
 	if err != nil {
 		return nil, fmt.Errorf("build websocket config: %w", withoutEndpoint(err))
 	}
+
+	cfg.Header.Set("User-Agent", userAgent)
 
 	// DialContext uses this as the tls.Dialer's NetDialer, so keepalive covers TLS dials.
 	cfg.Dialer = &net.Dialer{KeepAlive: tcpKeepAliveInterval}
