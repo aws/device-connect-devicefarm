@@ -27,7 +27,7 @@
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
 
-    $version = 'v1.0.0'
+    $version = 'v1.0.1'
     # The armored release public key goes between the next two lines. No key: no signature check.
     $releaseKey = @'
 -----BEGIN PGP PUBLIC KEY BLOCK-----

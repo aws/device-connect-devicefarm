@@ -331,7 +331,7 @@ func TestGivenDebugFlagWhenStatusInvokedThenAcceptedAndRuns(t *testing.T) {
 
 // Literal on purpose: the release steps read this exact line, so a changed
 // BinaryName or VERSION must fail here.
-const wantVersionLine = "devicefarm-connect version v1.0.0\n"
+const wantVersionLine = "devicefarm-connect version v1.0.1\n"
 
 func TestGivenVersionFlagWhenRootRunsThenPrintsNameAndEmbeddedVersion(t *testing.T) {
 	runtimeBase := t.TempDir()

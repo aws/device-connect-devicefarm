@@ -72,22 +72,22 @@ run it.
 On Windows (in PowerShell):
 
 ```powershell
-irm https://github.com/aws/device-connect-devicefarm/releases/download/v1.0.0/install.ps1 | iex
+irm https://github.com/aws/device-connect-devicefarm/releases/download/v1.0.1/install.ps1 | iex
 ```
 
 On macOS or Linux:
 
 ```sh
-curl -fsSL https://github.com/aws/device-connect-devicefarm/releases/download/v1.0.0/install.sh | sh
+curl -fsSL https://github.com/aws/device-connect-devicefarm/releases/download/v1.0.1/install.sh | sh
 ```
 
-The script installs `devicefarm-connect` v1.0.0 in `.local/bin` in your home directory. If that directory is
+The script installs `devicefarm-connect` v1.0.1 in `.local/bin` in your home directory. If that directory is
 not on your `PATH`, the script prints how to add it.
 
 **Manual download.** Do the following steps:
 
 1. Download the release file for your computer from the
-   [v1.0.0 release](https://github.com/aws/device-connect-devicefarm/releases/tag/v1.0.0).
+   [v1.0.1 release](https://github.com/aws/device-connect-devicefarm/releases/tag/v1.0.1).
 2. Verify the file. See [Verify this download](#verify-this-download).
 3. Move the file to `.local/bin` in your home directory, which is the directory that the install script uses.
    Name the file `devicefarm-connect` (`devicefarm-connect.exe` on Windows). On macOS or Linux, also make the
@@ -121,7 +121,7 @@ Then confirm the install:
 devicefarm-connect --version
 ```
 
-`--version` prints a line such as `devicefarm-connect version v1.0.0`.
+`--version` prints a line such as `devicefarm-connect version v1.0.1`.
 
 For other install options, such as another version or another directory, see
 [Install Device Connect](https://docs.aws.amazon.com/devicefarm/latest/developerguide/device-connect-getting-started.html#device-connect-install)
@@ -311,15 +311,15 @@ Do the following steps in the directory that holds your release file:
 
 1. Download `SHA256SUMS` and `SHA256SUMS.sig` from the same release as your file. In PowerShell:
    ```powershell
-   $download_url_base_path = 'https://github.com/aws/device-connect-devicefarm/releases/download/v1.0.0'
+   $download_url_base_path = 'https://github.com/aws/device-connect-devicefarm/releases/download/v1.0.1'
    curl.exe -fsSL --fail-early -O "$download_url_base_path/SHA256SUMS" -O "$download_url_base_path/SHA256SUMS.sig"
    ```
    On macOS or Linux:
    ```sh
-   download_url_base_path=https://github.com/aws/device-connect-devicefarm/releases/download/v1.0.0
+   download_url_base_path=https://github.com/aws/device-connect-devicefarm/releases/download/v1.0.1
    curl -fsSL --fail-early -O "$download_url_base_path/SHA256SUMS" -O "$download_url_base_path/SHA256SUMS.sig"
    ```
-   If your file is from another release, use the version of that release in place of `v1.0.0`.
+   If your file is from another release, use the version of that release in place of `v1.0.1`.
 2. Get the AWS Device Farm service's public key. The key and its fingerprint are on the AWS documentation page
    [Verify your download](https://docs.aws.amazon.com/devicefarm/latest/developerguide/device-connect-getting-started.html#device-connect-verify-download).
    Copy the key block into a plain text file named `release-key.asc`.

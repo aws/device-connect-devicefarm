@@ -22,7 +22,7 @@
 
 set -eu
 
-readonly VERSION='v1.0.0'
+readonly VERSION='v1.0.1'
 # Apple Developer team that signs the release.
 readonly APPLE_TEAM_ID='94KV3E626L'
 readonly PROGRAM_NAME='devicefarm-connect'
